@@ -16,7 +16,16 @@ eggs/
 # Virtual environments
 venv/
 env/
-.venv
+.venv/
+
+# Node / Monorepo
+node_modules/
+**/node_modules/
+apps/*/dist/
+packages/*/dist/
+*.tsbuildinfo
+.turbo/
+.vite/
 
 # IDE
 .vscode/
@@ -24,12 +33,14 @@ env/
 *.swp
 *.swo
 
-# Database
+# Database & Local Media Cache
 *.db
 *.sqlite
 *.sqlite3
 *.db-journal
-data/*.db
+*.db-wal
+*.db-shm
+data/
 
 # Logs
 *.log
@@ -37,6 +48,8 @@ server*.log
 
 # Environment
 .env
+.env.local
+.env.*.local
 
 # OS
 .DS_Store
@@ -46,6 +59,3 @@ Thumbs.db
 .pytest_cache/
 .coverage
 htmlcov/
-
-# Docker
-data/

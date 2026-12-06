@@ -1,0 +1,67 @@
+/* Briefly v2.0 Editorial Design Tokens — zero external font CDN dependency (instant load in China & offline) */
+
+:root,
+[data-theme="paper"] {
+  --bg: #f6f1e9;
+  --bg-elevated: #fcf9f3;
+  --surface: #fffdf9;
+  --surface-hover: #f3ece0;
+  --surface-muted: #efe7da;
+  --border: rgba(68, 53, 35, 0.11);
+  --border-strong: rgba(68, 53, 35, 0.22);
+  --text: #1e1811;
+  --text-secondary: #473d31;
+  --text-muted: #7a6e5d;
+  --accent: #b45309;
+  --accent-soft: rgba(180, 83, 9, 0.11);
+  --teal: #0f766e;
+  --teal-soft: rgba(15, 118, 110, 0.11);
+  --danger: #b91c1c;
+  --highlight-amber: rgba(251, 191, 36, 0.30);
+  --highlight-teal: rgba(20, 184, 166, 0.22);
+  --highlight-rose: rgba(244, 63, 94, 0.20);
+  --highlight-sky: rgba(56, 189, 248, 0.22);
+  --font-sans: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-serif: "Songti SC", "STSong", "Noto Serif SC", Georgia, "Times New Roman", serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", Consolas, ui-monospace, monospace;
+}
+
+[data-theme="sepia"] {
+  --bg: #ede4d3;
+  --bg-elevated: #f4ecdd;
+  --surface: #f7f0e2;
+  --surface-hover: #e7dcc8;
+  --surface-muted: #e2d6c0;
+  --border: rgba(72, 54, 30, 0.14);
+  --border-strong: rgba(72, 54, 30, 0.26);
+  --text: #292014;
+  --text-secondary: #4f412f;
+  --text-muted: #7e6e57;
+  --accent: #9a3412;
+  --accent-soft: rgba(154, 52, 18, 0.12);
+  --teal: #115e59;
+  --teal-soft: rgba(17, 94, 89, 0.12);
+  --danger: #991b1b;
+}
+
+[data-theme="ink"] {
+  --bg: #141210;
+  --bg-elevated: #1a1714;
+  --surface: #201c18;
+  --surface-hover: #2a251f;
+  --surface-muted: #26211c;
+  --border: rgba(245, 234, 218, 0.10);
+  --border-strong: rgba(245, 234, 218, 0.20);
+  --text: #f2eae0;
+  --text-secondary: #cfc3b4;
+  --text-muted: #948776;
+  --accent: #f59e0b;
+  --accent-soft: rgba(245, 158, 11, 0.16);
+  --teal: #2dd4bf;
+  --teal-soft: rgba(45, 212, 191, 0.14);
+  --danger: #f87171;
+  --highlight-amber: rgba(245, 158, 11, 0.26);
+  --highlight-teal: rgba(45, 212, 191, 0.22);
+  --highlight-rose: rgba(251, 113, 133, 0.22);
+  --highlight-sky: rgba(56, 189, 248, 0.22);
+}

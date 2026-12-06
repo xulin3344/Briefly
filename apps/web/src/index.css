@@ -1,0 +1,159 @@
+@import "tailwindcss";
+@import "../../../packages/design-tokens/src/themes.css";
+
+@layer base {
+  * {
+    box-sizing: border-box;
+    border-color: var(--border);
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    background-color: var(--bg);
+    color: var(--text);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+  }
+}
+
+.font-editorial {
+  font-family: var(--font-serif);
+}
+
+.font-mono-code {
+  font-family: var(--font-mono);
+}
+
+/* Editorial article prose styling — zero external typography plugin needed */
+.briefly-prose {
+  font-size: 16.5px;
+  line-height: 1.88;
+  color: var(--text);
+  word-break: break-word;
+}
+
+.briefly-prose h1,
+.briefly-prose h2,
+.briefly-prose h3,
+.briefly-prose h4 {
+  font-family: var(--font-serif);
+  font-weight: 700;
+  color: var(--text);
+  margin-top: 1.65em;
+  margin-bottom: 0.65em;
+  line-height: 1.32;
+}
+
+.briefly-prose h2 {
+  font-size: 1.38rem;
+}
+
+.briefly-prose h3 {
+  font-size: 1.15rem;
+}
+
+.briefly-prose p {
+  margin-top: 0;
+  margin-bottom: 1.15em;
+}
+
+.briefly-prose a {
+  color: var(--teal);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.briefly-prose blockquote {
+  margin: 1.3em 0;
+  padding: 0.85em 1.15em;
+  border-left: 3px solid var(--accent);
+  background: var(--surface-muted);
+  border-radius: 0 12px 12px 0;
+  color: var(--text-secondary);
+}
+
+.briefly-prose pre {
+  margin: 1.2em 0;
+  padding: 1rem 1.2rem;
+  border-radius: 14px;
+  background: #1d1916;
+  color: #f4ebe0;
+  overflow-x: auto;
+  font-family: var(--font-mono);
+  font-size: 0.86rem;
+  line-height: 1.65;
+}
+
+.briefly-prose code {
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+  padding: 0.14em 0.42em;
+  border-radius: 6px;
+  background: var(--surface-muted);
+}
+
+.briefly-prose pre code {
+  padding: 0;
+  background: transparent;
+}
+
+.briefly-prose img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 14px;
+  margin: 1.25em auto;
+  display: block;
+  border: 1px solid var(--border);
+}
+
+.briefly-prose ul,
+.briefly-prose ol {
+  margin: 0.9em 0 1.2em;
+  padding-left: 1.5em;
+}
+
+.briefly-prose li {
+  margin-bottom: 0.45em;
+}
+
+.briefly-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 1.2em 0;
+  font-size: 0.92rem;
+}
+
+.briefly-prose th,
+.briefly-prose td {
+  border: 1px solid var(--border-strong);
+  padding: 0.55em 0.75em;
+  text-align: left;
+}
+
+.briefly-prose th {
+  background: var(--surface-muted);
+  font-weight: 600;
+}
+
+/* Subtle custom scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
+}

@@ -1,0 +1,14 @@
+{
+  "name": "briefly-monorepo",
+  "private": true,
+  "version": "2.0.0",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev:web": "npm run dev --workspace=@briefly/web",
+    "build:web": "npm run build --workspace=@briefly/web",
+    "typecheck": "npm run typecheck --workspace=@briefly/web"
+  }
+}

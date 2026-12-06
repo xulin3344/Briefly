@@ -35,7 +35,7 @@ async def validation_exception_handler(
     logger.warning(f"请求验证失败: {request.url} - {errors}")
     
     return JSONResponse(
-        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        status_code=422,
         content={
             "success": False,
             "error": "ValidationError",
