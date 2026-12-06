@@ -30,9 +30,50 @@ export interface DiscoveredFeed {
   entry_count: number;
 }
 
+export interface SourceUpdatePayload {
+  name?: string;
+  url?: string;
+  description?: string;
+  folder?: string;
+  enabled?: boolean;
+  poll_interval_minutes?: number;
+  auto_extract_fulltext?: boolean;
+  reset_errors?: boolean;
+}
+
+export interface SourceDiagnoseResult {
+  success: boolean;
+  error_type?: string;
+  status_code?: number;
+  latency_ms?: number;
+  message: string;
+  title?: string;
+  description?: string;
+  resolved_url?: string;
+  site_url?: string | null;
+  favicon_url?: string | null;
+  entry_count: number;
+  suggestions?: string[];
+  candidate_feeds?: DiscoveredFeed[];
+}
+
+export type BilingualBlockKind = 'h1' | 'h2' | 'h3' | 'h4' | 'p' | 'blockquote' | 'li' | 'code' | 'img';
+
 export interface BilingualBlock {
+  index?: number;
+  kind?: BilingualBlockKind;
   original: string;
   translated: string;
+  src?: string;
+  alt?: string;
+  translatable?: boolean;
+  streaming?: boolean;
+}
+
+export interface BilingualMeta {
+  source_language?: string | null;
+  target_language?: string | null;
+  translated_title?: string | null;
 }
 
 export interface Article {
@@ -69,6 +110,7 @@ export interface Article {
   ai_tags: string[];
   ai_score?: number | null;
   bilingual_blocks?: BilingualBlock[] | null;
+  bilingual_meta?: BilingualMeta | null;
   is_read: boolean;
   is_favorite: boolean;
   fetched_at?: string | null;

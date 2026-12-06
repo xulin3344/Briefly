@@ -45,7 +45,8 @@ class ChatRequest(BaseModel):
 
 
 class BilingualRequest(BaseModel):
-    target_language: str = "zh-CN"
+    target_language: str = "auto"
+    force: bool = False
 
 
 class ClipUrlRequest(BaseModel):
@@ -160,7 +161,11 @@ async def stream_bilingual(
     _user: User = Depends(get_current_user),
 ):
     return StreamingResponse(
-        ai_service.stream_bilingual_translation(article_id, target_language=payload.target_language),
+        ai_service.stream_bilingual_translation(
+            article_id,
+            target_language=payload.target_language,
+            force=payload.force,
+        ),
         media_type="text/event-stream",
         headers=_SSE_HEADERS,
     )

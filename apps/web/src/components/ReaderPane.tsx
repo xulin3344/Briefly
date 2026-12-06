@@ -7,9 +7,12 @@ import {
   BookOpen,
   CheckCircle2,
   Clock,
+  Columns2,
   ExternalLink,
+  Eye,
   FileDown,
   Highlighter,
+  Info,
   Languages,
   Loader2,
   Maximize2,
@@ -17,8 +20,11 @@ import {
   Minimize2,
   Minus,
   Plus,
+  RotateCw,
+  Rows3,
   Send,
   Sparkles,
+  Square,
   Star,
   Trash2,
   Type,
@@ -31,13 +37,40 @@ interface ReaderPrefs {
   fontSize: number;
   fontFamily: 'serif' | 'sans';
   maxWidth: 680 | 760 | 920;
+  bilingualLayout: 'stacked' | 'split' | 'translated_only';
 }
 
 const DEFAULT_PREFS: ReaderPrefs = {
   fontSize: 16.5,
   fontFamily: 'sans',
   maxWidth: 760,
+  bilingualLayout: 'stacked',
 };
+
+const LANG_LABEL_MAP: Record<string, string> = {
+  zh: '中文',
+  'zh-CN': '简体中文',
+  en: 'English',
+  ja: '日本語',
+  ko: '한국어',
+};
+
+function isLikelyChineseArticle(article: Article | null): boolean {
+  if (!article) return false;
+  const sample = `${article.title || ''} ${(article.content || article.description || '').slice(0, 600)}`;
+  const hanCount = (sample.match(/[\u4e00-\u9fff]/g) || []).length;
+  const kanaCount = (sample.match(/[\u3040-\u30ff]/g) || []).length;
+  if (kanaCount >= 6) return false;
+  if (hanCount >= 10) return true;
+  if (hanCount === 0 && sample.length > 20) return false;
+  return (article.language || '').toLowerCase().startsWith('zh');
+}
+
+interface SameLanguageNotice {
+  message: string;
+  sourceLanguage: string;
+  suggestedTarget: 'zh-CN' | 'en' | 'ja';
+}
 
 interface ReaderPaneProps {
   article: Article | null;
@@ -95,9 +128,18 @@ export const ReaderPane: React.FC<ReaderPaneProps> = ({
   const [extractWarning, setExtractWarning] = useState<string | null>(null);
   const [streamingSummary, setStreamingSummary] = useState(false);
   const [streamedSummaryText, setStreamedSummaryText] = useState('');
+
+  // High-speed structured bilingual state
   const [bilingualMode, setBilingualMode] = useState(false);
   const [translating, setTranslating] = useState(false);
   const [bilingualBlocks, setBilingualBlocks] = useState<BilingualBlock[]>([]);
+  const [translatedTitle, setTranslatedTitle] = useState('');
+  const [sourceLang, setSourceLang] = useState('en');
+  const [targetLang, setTargetLang] = useState<'zh-CN' | 'en' | 'ja'>('zh-CN');
+  const [totalTranslatable, setTotalTranslatable] = useState(0);
+  const [completedCount, setCompletedCount] = useState(0);
+  const [sameLangNotice, setSameLangNotice] = useState<SameLanguageNotice | null>(null);
+  const [peekOriginalMap, setPeekOriginalMap] = useState<Record<number, boolean>>({});
   const [pushing, setPushing] = useState(false);
 
   // Floating bottom selection highlight composer
@@ -124,6 +166,13 @@ export const ReaderPane: React.FC<ReaderPaneProps> = ({
     setTranslating(false);
     setBilingualMode(false);
     setBilingualBlocks(article?.bilingual_blocks ?? []);
+    setTranslatedTitle(article?.bilingual_meta?.translated_title ?? '');
+    setSourceLang(article?.bilingual_meta?.source_language ?? article?.language ?? 'en');
+    setTargetLang((article?.bilingual_meta?.target_language as 'zh-CN' | 'en' | 'ja') || 'zh-CN');
+    setTotalTranslatable(0);
+    setCompletedCount(0);
+    setSameLangNotice(null);
+    setPeekOriginalMap({});
     setShowHighlightBar(false);
     setSelectionQuote('');
     setHighlightNote('');
@@ -177,6 +226,8 @@ export const ReaderPane: React.FC<ReaderPaneProps> = ({
       </div>
     );
   }
+
+  const isChinese = isLikelyChineseArticle(article);
 
   const handleExtractFulltext = async () => {
     setExtracting(true);
@@ -239,40 +290,152 @@ export const ReaderPane: React.FC<ReaderPaneProps> = ({
     }
   };
 
-  const handleToggleBilingual = async () => {
-    if (bilingualMode) {
-      setBilingualMode(false);
-      return;
-    }
-    setBilingualMode(true);
-    if (bilingualBlocks.length > 0) return;
-
+  const startBilingualTranslation = async (
+    requestedTarget: 'auto' | 'zh-CN' | 'en' | 'ja' = 'auto',
+    force = false,
+  ) => {
     abortRef.current?.abort();
     const ctrl = new AbortController();
     abortRef.current = ctrl;
+
+    setSameLangNotice(null);
     setTranslating(true);
-    const collected: BilingualBlock[] = [];
+
+    let workingBlocks: BilingualBlock[] = [];
+    let finalTranslatedTitle = '';
+    let finalSrcLang = sourceLang;
+    let finalTgtLang: 'zh-CN' | 'en' | 'ja' = requestedTarget === 'auto' ? 'zh-CN' : requestedTarget;
+    const doneIndices = new Set<string>();
 
     try {
       await brieflyApi.streamBilingual(
         article.id,
-        'zh-CN',
+        requestedTarget,
         (frame) => {
+          if (frame.event === 'same_language') {
+            const payload = frame.data as {
+              message: string;
+              source_language: string;
+              suggested_target?: string;
+            };
+            const suggested = (payload.suggested_target === 'en' || payload.suggested_target === 'ja'
+              ? payload.suggested_target
+              : 'zh-CN') as 'zh-CN' | 'en' | 'ja';
+            setSameLangNotice({
+              message: payload.message,
+              sourceLanguage: payload.source_language,
+              suggestedTarget: suggested,
+            });
+            setBilingualMode(false);
+            setTranslating(false);
+            return;
+          }
+
+          if (frame.event === 'init') {
+            const payload = frame.data as {
+              cached?: boolean;
+              source_language?: string;
+              target_language?: string;
+              translated_title?: string;
+              blocks?: BilingualBlock[];
+              total_translatable?: number;
+            };
+            workingBlocks = (payload.blocks ?? []).map((b, idx) => ({
+              ...b,
+              index: b.index ?? idx,
+              kind: b.kind ?? 'p',
+            }));
+            finalSrcLang = payload.source_language || article.language || 'en';
+            finalTgtLang = (payload.target_language as 'zh-CN' | 'en' | 'ja') || 'zh-CN';
+            finalTranslatedTitle = payload.translated_title || '';
+            setSourceLang(finalSrcLang);
+            setTargetLang(finalTgtLang);
+            setTranslatedTitle(finalTranslatedTitle);
+            setBilingualBlocks(workingBlocks);
+            setTotalTranslatable(payload.total_translatable ?? workingBlocks.filter((b) => b.translatable).length);
+            setCompletedCount(payload.cached ? (payload.total_translatable ?? workingBlocks.length) : 0);
+            setBilingualMode(true);
+            return;
+          }
+
+          if (frame.event === 'title') {
+            const payload = frame.data as { translated_title?: string; streaming?: boolean };
+            if (payload.translated_title !== undefined) {
+              finalTranslatedTitle = payload.translated_title;
+              setTranslatedTitle(payload.translated_title);
+              if (!payload.streaming) {
+                doneIndices.add('TITLE');
+                setCompletedCount(doneIndices.size);
+              }
+            }
+            return;
+          }
+
           if (frame.event === 'block') {
-            const blk = frame.data as { original: string; translated: string };
-            collected.push({ original: blk.original, translated: blk.translated });
-            setBilingualBlocks([...collected]);
-          } else if (frame.event === 'error') {
+            const payload = frame.data as { index: number; translated?: string; original?: string; streaming?: boolean };
+            const idx = payload.index;
+            if (idx >= 0 && idx < workingBlocks.length) {
+              workingBlocks = workingBlocks.map((b, i) =>
+                i === idx
+                  ? {
+                      ...b,
+                      translated: payload.translated ?? b.translated,
+                      streaming: !!payload.streaming,
+                    }
+                  : b,
+              );
+              setBilingualBlocks(workingBlocks);
+            } else if (payload.original) {
+              workingBlocks = [
+                ...workingBlocks,
+                { index: idx, kind: 'p', original: payload.original, translated: payload.translated || '', translatable: true },
+              ];
+              setBilingualBlocks(workingBlocks);
+            }
+            if (!payload.streaming) {
+              doneIndices.add(String(idx));
+              setCompletedCount(doneIndices.size);
+            }
+            return;
+          }
+
+          if (frame.event === 'done') {
+            const payload = frame.data as {
+              translated_title?: string;
+              source_language?: string;
+              target_language?: string;
+            };
+            if (payload.translated_title) {
+              finalTranslatedTitle = payload.translated_title;
+              setTranslatedTitle(payload.translated_title);
+            }
+            // Clear any lingering streaming flags
+            workingBlocks = workingBlocks.map((b) => (b.streaming ? { ...b, streaming: false } : b));
+            setBilingualBlocks(workingBlocks);
+            if (workingBlocks.length > 0) {
+              onArticleUpdated({
+                ...article,
+                language: payload.source_language || finalSrcLang,
+                bilingual_blocks: workingBlocks,
+                bilingual_meta: {
+                  source_language: payload.source_language || finalSrcLang,
+                  target_language: payload.target_language || finalTgtLang,
+                  translated_title: finalTranslatedTitle,
+                },
+              });
+            }
+            return;
+          }
+
+          if (frame.event === 'error') {
             const payload = frame.data as { message?: string };
             onNotify(payload.message || '双语翻译失败', 'error');
-            setBilingualMode(false);
+            if (workingBlocks.length === 0) setBilingualMode(false);
           }
         },
         ctrl.signal,
+        force,
       );
-      if (collected.length > 0) {
-        onArticleUpdated({ ...article, bilingual_blocks: collected });
-      }
     } catch (err) {
       if ((err as Error).name !== 'AbortError') {
         onNotify((err as Error).message || '双语翻译失败', 'error');
@@ -280,6 +443,38 @@ export const ReaderPane: React.FC<ReaderPaneProps> = ({
     } finally {
       setTranslating(false);
     }
+  };
+
+  const handleToggleBilingual = async () => {
+    if (bilingualMode) {
+      abortRef.current?.abort();
+      setTranslating(false);
+      setBilingualMode(false);
+      return;
+    }
+
+    // If we already have valid cached v2 blocks for a non-same-language target, show instantly
+    const cachedTarget = article.bilingual_meta?.target_language;
+    const cachedBlocks = bilingualBlocks.length > 0 ? bilingualBlocks : article.bilingual_blocks ?? [];
+    if (
+      cachedBlocks.length > 0 &&
+      cachedTarget &&
+      !(isChinese && cachedTarget.startsWith('zh'))
+    ) {
+      setSameLangNotice(null);
+      setBilingualBlocks(cachedBlocks);
+      setBilingualMode(true);
+      return;
+    }
+
+    await startBilingualTranslation('auto', false);
+  };
+
+  const handleStopTranslation = () => {
+    abortRef.current?.abort();
+    setTranslating(false);
+    setBilingualBlocks((prev) => prev.map((b) => (b.streaming ? { ...b, streaming: false } : b)));
+    onNotify('已停止继续翻译（已译段落已保留）', 'info');
   };
 
   const handlePushArticle = async () => {
@@ -324,6 +519,220 @@ export const ReaderPane: React.FC<ReaderPaneProps> = ({
   };
 
   const activeSummary = streamingSummary ? streamedSummaryText : article.summary || streamedSummaryText;
+  const effectiveMaxWidth =
+    bilingualMode && prefs.bilingualLayout === 'split'
+      ? Math.max(prefs.maxWidth, 1020)
+      : prefs.maxWidth;
+  const progressPct =
+    totalTranslatable > 0 ? Math.min(100, Math.round((completedCount / totalTranslatable) * 100)) : 0;
+
+  const renderTranslatedShimmer = () => (
+    <div className="space-y-1.5 py-1 animate-pulse">
+      <div className="h-3.5 w-11/12 rounded" style={{ backgroundColor: 'var(--teal-soft)' }} />
+      <div className="h-3.5 w-2/3 rounded" style={{ backgroundColor: 'var(--teal-soft)' }} />
+    </div>
+  );
+
+  const renderBilingualBlock = (blk: BilingualBlock, i: number) => {
+    const kind = blk.kind || 'p';
+
+    // Preserve native images in exact reading flow
+    if (kind === 'img' && blk.src) {
+      return (
+        <figure key={i} className="my-5">
+          <img
+            src={blk.src}
+            alt={blk.alt || ''}
+            loading="lazy"
+            className="max-w-full h-auto rounded-2xl mx-auto"
+          />
+          {blk.alt && (
+            <figcaption className="text-center text-xs mt-1.5" style={{ color: 'var(--text-muted)' }}>
+              {blk.alt}
+            </figcaption>
+          )}
+        </figure>
+      );
+    }
+
+    // Preserve code blocks untouched
+    if (kind === 'code') {
+      return (
+        <pre
+          key={i}
+          className="my-4 p-4 rounded-2xl overflow-x-auto font-mono-code text-[13px] leading-relaxed"
+          style={{ backgroundColor: '#1d1916', color: '#f4ebe0' }}
+        >
+          <code>{blk.original}</code>
+        </pre>
+      );
+    }
+
+    const isHeading = kind === 'h1' || kind === 'h2' || kind === 'h3' || kind === 'h4';
+    const isQuote = kind === 'blockquote';
+    const isList = kind === 'li';
+    const isPending = blk.translatable && !blk.translated && translating;
+    const translatedContent = blk.translated || (blk.translatable ? '' : blk.original);
+    const sameAsOrig = translatedContent.trim() === blk.original.trim();
+
+    const headingScale =
+      kind === 'h1'
+        ? 'text-[1.45em] font-bold font-editorial mt-7'
+        : kind === 'h2'
+          ? 'text-[1.28em] font-bold font-editorial mt-6'
+          : 'text-[1.12em] font-bold font-editorial mt-5';
+
+    // Layout 1: Pure Translated Mode (with click-to-peek original)
+    if (prefs.bilingualLayout === 'translated_only') {
+      const peeking = !!peekOriginalMap[i];
+      return (
+        <div
+          key={i}
+          className={`group relative ${isHeading ? headingScale : isQuote ? 'pl-4 py-2 border-l-3 rounded-r-xl' : isList ? 'pl-5 relative' : 'my-3.5'}`}
+          style={
+            isQuote
+              ? { borderColor: 'var(--accent)', backgroundColor: 'var(--surface-muted)' }
+              : undefined
+          }
+        >
+          {isList && (
+            <span className="absolute left-1 top-2 w-1.5 h-1.5 rounded-full" style={{ backgroundColor: 'var(--teal)' }} />
+          )}
+
+          {isPending ? (
+            renderTranslatedShimmer()
+          ) : (
+            <div className="leading-[1.85]" style={{ color: 'var(--text)' }}>
+              <span>{translatedContent || blk.original}</span>
+              {blk.streaming && (
+                <span
+                  className="inline-block w-1.5 h-4 ml-1 align-middle animate-pulse"
+                  style={{ backgroundColor: 'var(--teal)' }}
+                />
+              )}
+              {!sameAsOrig && (
+                <button
+                  type="button"
+                  onClick={() => setPeekOriginalMap((m) => ({ ...m, [i]: !m[i] }))}
+                  title="展开/收起原文"
+                  className="ml-2 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[11px] align-middle opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
+                  style={{ backgroundColor: 'var(--surface-muted)', color: 'var(--text-muted)' }}
+                >
+                  <Eye className="w-3 h-3" />
+                  <span>{peeking ? '藏原文' : '原文'}</span>
+                </button>
+              )}
+            </div>
+          )}
+
+          {peeking && !sameAsOrig && (
+            <p
+              className="mt-1.5 text-[0.88em] leading-relaxed pl-3 border-l-2"
+              style={{ borderColor: 'var(--border-strong)', color: 'var(--text-muted)' }}
+            >
+              {blk.original}
+            </p>
+          )}
+        </div>
+      );
+    }
+
+    // Layout 2: Side-by-Side 2-Column Split View
+    if (prefs.bilingualLayout === 'split') {
+      return (
+        <div
+          key={i}
+          className={`grid grid-cols-1 md:grid-cols-2 gap-4 md:gap-7 py-3 border-b ${isHeading ? 'pt-5' : ''}`}
+          style={{ borderColor: 'var(--border)' }}
+        >
+          <div
+            className={`${isHeading ? headingScale.replace(/mt-\d/, '') : 'leading-[1.82]'} ${isQuote ? 'pl-3 border-l-2 italic' : ''}`}
+            style={{ color: 'var(--text-secondary)', borderColor: isQuote ? 'var(--border-strong)' : undefined }}
+          >
+            {isList && <span className="mr-1.5" style={{ color: 'var(--text-muted)' }}>•</span>}
+            {blk.original}
+          </div>
+
+          <div
+            className={`${isHeading ? headingScale.replace(/mt-\d/, '') : 'leading-[1.85]'} ${isQuote ? 'pl-3 border-l-2' : ''}`}
+            style={{ color: 'var(--text)', borderColor: isQuote ? 'var(--teal)' : undefined }}
+          >
+            {isPending ? (
+              renderTranslatedShimmer()
+            ) : (
+              <>
+                {isList && <span className="mr-1.5" style={{ color: 'var(--teal)' }}>•</span>}
+                <span>{translatedContent || blk.original}</span>
+                {blk.streaming && (
+                  <span
+                    className="inline-block w-1.5 h-4 ml-1 align-middle animate-pulse"
+                    style={{ backgroundColor: 'var(--teal)' }}
+                  />
+                )}
+              </>
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    // Layout 3 (Default): Immersive Translate Flow — clean editorial prose, zero bulky outer cards!
+    return (
+      <div
+        key={i}
+        className={`${isHeading ? 'mt-7 mb-3' : isQuote ? 'my-4 pl-4 py-2.5 border-l-3 rounded-r-xl' : isList ? 'my-2.5 pl-5 relative' : 'my-4'}`}
+        style={
+          isQuote
+            ? { borderColor: 'var(--accent)', backgroundColor: 'var(--surface-muted)' }
+            : undefined
+        }
+      >
+        {isList && (
+          <span
+            className="absolute left-1 top-[0.72em] w-1.5 h-1.5 rounded-full"
+            style={{ backgroundColor: 'var(--teal)' }}
+          />
+        )}
+
+        {/* Original text */}
+        <div
+          className={isHeading ? `${headingScale.replace(/mt-\d/, '')}` : 'leading-[1.78]'}
+          style={{
+            color: isHeading ? 'var(--text-secondary)' : 'var(--text-secondary)',
+            fontSize: isHeading ? undefined : '0.94em',
+          }}
+        >
+          {blk.original}
+        </div>
+
+        {/* Flowing Immersive Translation directly below */}
+        {!sameAsOrig && (
+          <div
+            className={`mt-1.5 pl-3 border-l-2 rounded-r-lg py-1 ${isHeading ? headingScale.replace(/mt-\d/, '') : 'leading-[1.86]'}`}
+            style={{
+              borderColor: 'var(--teal)',
+              backgroundColor: isHeading ? 'transparent' : 'var(--teal-soft)',
+              color: 'var(--text)',
+            }}
+          >
+            {isPending ? (
+              renderTranslatedShimmer()
+            ) : (
+              <>
+                <span>{translatedContent}</span>
+                {blk.streaming && (
+                  <span
+                    className="inline-block w-1.5 h-4 ml-1 align-middle animate-pulse"
+                    style={{ backgroundColor: 'var(--teal)' }}
+                  />
+                )}
+              </>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
 
   return (
     <section
@@ -373,7 +782,11 @@ export const ReaderPane: React.FC<ReaderPaneProps> = ({
 
           <button
             onClick={handleToggleBilingual}
-            disabled={translating}
+            title={
+              isChinese
+                ? '本文已是中文，点击可智能识别（不会重复译为中文，支持按需中译英）'
+                : '开启沉浸式双语对照翻译 (快捷键 T)'
+            }
             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-medium border whitespace-nowrap transition-colors cursor-pointer"
             style={{
               backgroundColor: bilingualMode ? 'var(--teal)' : 'var(--bg-elevated)',
@@ -382,7 +795,7 @@ export const ReaderPane: React.FC<ReaderPaneProps> = ({
             }}
           >
             {translating ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Languages className="w-3.5 h-3.5" />}
-            <span>{bilingualMode ? '退出双语' : '双语对照'}</span>
+            <span>{bilingualMode ? '退出双语' : isChinese ? '双语 / 中译英' : '双语对照'}</span>
           </button>
 
           <button
@@ -553,12 +966,102 @@ export const ReaderPane: React.FC<ReaderPaneProps> = ({
         </div>
       </header>
 
+      {/* Bilingual Sticky Control Strip (Mode Switcher + Target Language + Live Speed Progress) */}
+      {bilingualMode && (
+        <div
+          className="px-4 md:px-5 py-2 border-b flex flex-wrap items-center justify-between gap-2 text-xs shrink-0"
+          style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border)' }}
+        >
+          <div className="flex items-center gap-2 flex-wrap">
+            <span
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-semibold text-[11px]"
+              style={{ backgroundColor: 'var(--teal-soft)', color: 'var(--teal)' }}
+            >
+              <Languages className="w-3 h-3" />
+              <span>
+                {LANG_LABEL_MAP[sourceLang] || sourceLang.toUpperCase()} → {LANG_LABEL_MAP[targetLang] || targetLang}
+              </span>
+            </span>
+
+            <select
+              value={targetLang}
+              onChange={(e) => {
+                const nextLang = e.target.value as 'zh-CN' | 'en' | 'ja';
+                setTargetLang(nextLang);
+                startBilingualTranslation(nextLang, false);
+              }}
+              aria-label="选择目标语言"
+              className="px-2 py-1 rounded-lg text-[11px] border outline-none cursor-pointer"
+              style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)', color: 'var(--text)' }}
+            >
+              <option value="zh-CN">目标：简体中文</option>
+              <option value="en">目标：English</option>
+              <option value="ja">目标：日本語</option>
+            </select>
+
+            <div
+              className="inline-flex items-center rounded-lg border p-0.5"
+              style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
+            >
+              {([
+                { id: 'stacked', label: '沉浸对照', icon: <Rows3 className="w-3 h-3" /> },
+                { id: 'split', label: '左右双栏', icon: <Columns2 className="w-3 h-3" /> },
+                { id: 'translated_only', label: '纯净译文', icon: <Eye className="w-3 h-3" /> },
+              ] as const).map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => setPrefs((p) => ({ ...p, bilingualLayout: m.id }))}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium cursor-pointer transition-colors"
+                  style={{
+                    backgroundColor: prefs.bilingualLayout === m.id ? 'var(--teal)' : 'transparent',
+                    color: prefs.bilingualLayout === m.id ? '#fff' : 'var(--text-muted)',
+                  }}
+                >
+                  {m.icon}
+                  <span>{m.label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {translating ? (
+              <>
+                <span className="text-[11px] font-mono-code" style={{ color: 'var(--teal)' }}>
+                  并发流式翻译中 {completedCount}/{totalTranslatable || '?'} ({progressPct}%)
+                </span>
+                <button
+                  type="button"
+                  onClick={handleStopTranslation}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] border cursor-pointer"
+                  style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--danger)', color: 'var(--danger)' }}
+                >
+                  <Square className="w-2.5 h-2.5 fill-current" />
+                  <span>停止</span>
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={() => startBilingualTranslation(targetLang, true)}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] border cursor-pointer"
+                style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+              >
+                <RotateCw className="w-3 h-3" />
+                <span>重新翻译</span>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Ultra-thin Reading Progress Bar */}
       <div className="h-[2px] w-full shrink-0" style={{ backgroundColor: 'var(--surface-muted)' }}>
         <div
           className="h-full transition-all duration-150"
           style={{
-            width: `${readProgress}%`,
+            width: `${translating ? progressPct : readProgress}%`,
             background: 'linear-gradient(90deg, var(--teal), var(--accent))',
           }}
         />
@@ -571,7 +1074,46 @@ export const ReaderPane: React.FC<ReaderPaneProps> = ({
         onClick={() => showTypoMenu && setShowTypoMenu(false)}
         className="flex-1 overflow-y-auto px-6 md:px-10 py-8"
       >
-        <div style={{ maxWidth: `${prefs.maxWidth}px` }} className="mx-auto pb-16">
+        <div style={{ maxWidth: `${effectiveMaxWidth}px` }} className="mx-auto pb-16 transition-[max-width] duration-200">
+          {/* Same-Language Smart Protection Notice (Prevents Chinese -> Chinese waste) */}
+          {sameLangNotice && (
+            <div
+              className="mb-6 p-4 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+              style={{ backgroundColor: 'var(--teal-soft)', borderColor: 'var(--teal)' }}
+            >
+              <div className="flex items-start gap-2.5 text-xs leading-relaxed">
+                <Info className="w-4 h-4 shrink-0 mt-0.5" style={{ color: 'var(--teal)' }} />
+                <div>
+                  <div className="font-bold mb-0.5" style={{ color: 'var(--teal)' }}>
+                    已自动跳过同语种重复翻译
+                  </div>
+                  <p style={{ color: 'var(--text-secondary)' }}>{sameLangNotice.message}</p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => startBilingualTranslation(sameLangNotice.suggestedTarget, false)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold cursor-pointer"
+                  style={{ backgroundColor: 'var(--teal)', color: '#fff' }}
+                >
+                  <Languages className="w-3.5 h-3.5" />
+                  <span>
+                    切换为{sameLangNotice.suggestedTarget === 'en' ? '中译英 (ZH → EN)' : '译为中文'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSameLangNotice(null)}
+                  className="p-1.5 rounded-lg cursor-pointer"
+                  style={{ color: 'var(--text-muted)' }}
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Article Editorial Header */}
           <div className="mb-6">
             <div className="flex flex-wrap items-center gap-2 text-xs mb-3" style={{ color: 'var(--text-muted)' }}>
@@ -589,6 +1131,12 @@ export const ReaderPane: React.FC<ReaderPaneProps> = ({
                 <Clock className="w-3 h-3" />
                 约 {article.reading_time_minutes} 分钟阅读
               </span>
+              <span
+                className="px-1.5 py-0.5 rounded text-[10px] font-mono-code"
+                style={{ backgroundColor: 'var(--surface-muted)', color: 'var(--text-muted)' }}
+              >
+                {isChinese ? '中文' : (article.language || 'EN').toUpperCase()}
+              </span>
               {article.ai_score !== null && article.ai_score !== undefined && (
                 <span
                   className="px-2 py-0.5 rounded-full font-bold"
@@ -602,6 +1150,20 @@ export const ReaderPane: React.FC<ReaderPaneProps> = ({
             <h1 className="font-editorial text-2xl md:text-[30px] font-bold leading-snug tracking-tight">
               {article.title}
             </h1>
+
+            {/* Bilingual Translated Title */}
+            {bilingualMode && (translatedTitle || translating) && translatedTitle !== article.title && (
+              <div
+                className="mt-2.5 pl-3.5 border-l-3 font-editorial text-xl md:text-[23px] font-bold leading-snug"
+                style={{ borderColor: 'var(--teal)', color: 'var(--teal)' }}
+              >
+                {translatedTitle ? (
+                  translatedTitle
+                ) : (
+                  <span className="inline-block h-6 w-2/3 rounded animate-pulse" style={{ backgroundColor: 'var(--teal-soft)' }} />
+                )}
+              </div>
+            )}
           </div>
 
           {/* Anti-Bot / WAF Protection Notice Banner (e.g., 36kr Volcengine check) */}
@@ -726,40 +1288,24 @@ export const ReaderPane: React.FC<ReaderPaneProps> = ({
             </div>
           ) : bilingualMode ? (
             <div
-              className="space-y-5"
+              onMouseUp={handleMouseUpInProse}
               style={{
                 fontSize: `${prefs.fontSize}px`,
                 fontFamily: prefs.fontFamily === 'serif' ? 'var(--font-serif)' : 'var(--font-sans)',
               }}
             >
-              <div
-                className="flex items-center justify-between text-xs pb-2 border-b"
-                style={{ borderColor: 'var(--border)', color: 'var(--teal)' }}
-              >
-                <span>沉浸式段落双语对照模式（支持实时流式翻译与持久化缓存）</span>
-                {translating && (
-                  <span className="inline-flex items-center gap-1">
-                    <Loader2 className="w-3 h-3 animate-spin" /> 翻译中…
-                  </span>
-                )}
-              </div>
-              {bilingualBlocks.map((blk, i) => (
-                <div
-                  key={i}
-                  className="p-4 rounded-2xl border space-y-2.5"
-                  style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border)' }}
-                >
-                  <p className="leading-relaxed" style={{ color: 'var(--text-secondary)', fontSize: '0.94em' }}>
-                    {blk.original}
-                  </p>
-                  <p
-                    className="leading-relaxed font-medium pl-3 border-l-2"
-                    style={{ borderColor: 'var(--teal)', color: 'var(--text)' }}
-                  >
-                    {blk.translated}
-                  </p>
+              {bilingualBlocks.length === 0 && translating ? (
+                <div className="space-y-4 py-4">
+                  <div className="text-xs flex items-center gap-2" style={{ color: 'var(--teal)' }}>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>正在拆解文章排版结构并启动并发翻译…</span>
+                  </div>
+                  {renderTranslatedShimmer()}
+                  {renderTranslatedShimmer()}
                 </div>
-              ))}
+              ) : (
+                bilingualBlocks.map((blk, i) => renderBilingualBlock(blk, i))
+              )}
             </div>
           ) : (
             <div

@@ -4,6 +4,7 @@ Covers security hardening (XSS, SSRF), data safety (no favorite wipe), CJK rules
 story clustering, OPML, multi-tenant JWT auth, highlights, briefings, media proxy, and MCP.
 """
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
@@ -318,3 +319,121 @@ class TestOPMLAuthHighlightsBriefingAndMCP:
         packs_res = v2_client.get("/api/v2/directory/packs")
         assert packs_res.status_code == 200
         assert len(packs_res.json()["packs"]) >= 4
+
+    def test_bilingual_language_detection_and_structured_blocks(self):
+        from app.core.sanitizer import (
+            detect_dominant_language,
+            extract_structured_blocks_for_bilingual,
+        )
+        from app.services.ai_service import (
+            _build_translation_batches,
+            _parse_tagged_translations,
+            is_same_language,
+        )
+
+        assert detect_dominant_language("这是一篇介绍人工智能和大模型架构的中文深度文章。") == "zh"
+        assert detect_dominant_language("OpenSSH adds composite post-quantum ML-DSA key exchange support.") == "en"
+        assert detect_dominant_language("人工知能と大規模言語モデルの最新動向について解説します。") == "ja"
+        assert is_same_language("zh", "zh-CN") is True
+        assert is_same_language("zh", "en") is False
+
+        html = """
+        <h2>Architecture Overview</h2>
+        <p>First paragraph explaining the new streaming translation pipeline.</p>
+        <pre><code>const x = 42;</code></pre>
+        <blockquote>Important insight from the paper.</blockquote>
+        <p><img src="https://example.com/diagram.png" alt="Architecture" /></p>
+        """
+        blocks = extract_structured_blocks_for_bilingual(html)
+        kinds = [b["kind"] for b in blocks]
+        assert kinds == ["h2", "p", "code", "blockquote", "img"]
+        # Code and image blocks must be preserved non-translatable
+        assert blocks[2]["translatable"] is False
+        assert blocks[4]["translatable"] is False
+        assert blocks[0]["translatable"] is True
+
+        # Delimiter parser & compact first-batch scheduler
+        parsed = _parse_tagged_translations("<<<TITLE>>>\n架构总览\n\n<<<0>>>\n第一段译文", ["TITLE", "0"])
+        assert parsed == {"TITLE": "架构总览", "0": "第一段译文"}
+        batches = _build_translation_batches([(str(i), f"Sentence {i} content.") for i in range(10)])
+        assert len(batches[0]) <= 3
+        assert sum(len(b) for b in batches) == 10
+
+    def test_chinese_article_skips_redundant_zh_translation_immediately(self, v2_client):
+        from app.models import Article, AsyncSessionLocal, RSSSource
+
+        async def _seed_zh():
+            uid = uuid4().hex[:8]
+            async with AsyncSessionLocal() as db:
+                src = RSSSource(name="中文科技源", url=f"https://example.com/zh-rss-{uid}.xml", enabled=True)
+                db.add(src)
+                await db.flush()
+                art = Article(
+                    source_id=src.id,
+                    guid=f"zh-skip-{uid}",
+                    title="深度剖析国产大模型端侧部署与推理加速实践",
+                    link=f"https://example.com/zh-{uid}",
+                    content="本文全面梳理了国产开源大模型在消费级显卡和移动端芯片上的量化加速与内存优化经验。",
+                    content_html="<p>本文全面梳理了国产开源大模型在消费级显卡和移动端芯片上的量化加速与内存优化经验。</p>",
+                    language="zh",
+                )
+                db.add(art)
+                await db.commit()
+                return art.id
+
+        art_id = asyncio.run(_seed_zh())
+        res = v2_client.post(f"/api/v2/articles/{art_id}/translate/stream", json={"target_language": "auto"})
+        assert res.status_code == 200
+        assert "event: same_language" in res.text
+        assert '"suggested_target": "en"' in res.text
+
+    def test_source_update_and_diagnose_endpoints(self, v2_client):
+        from app.models import AsyncSessionLocal, RSSSource
+
+        uid = uuid4().hex[:8]
+
+        async def _seed_broken_source():
+            async with AsyncSessionLocal() as db:
+                src = RSSSource(
+                    name="异常测试源",
+                    url=f"https://example.com/old-feed-{uid}.xml",
+                    folder="默认订阅",
+                    enabled=True,
+                    fetch_error_count=3,
+                    last_error="HTTP 404 Not Found",
+                )
+                db.add(src)
+                await db.commit()
+                await db.refresh(src)
+                return src.id
+
+        src_id = asyncio.run(_seed_broken_source())
+
+        # Full update including poll interval, folder, rsshub URL resolution & error reset
+        upd = v2_client.put(
+            f"/api/sources/{src_id}",
+            json={
+                "name": "已修复的测试源",
+                "url": f"https://example.com/new-feed-{uid}.xml",
+                "folder": "工程技术",
+                "poll_interval_minutes": 60,
+                "auto_extract_fulltext": False,
+                "reset_errors": True,
+            },
+        )
+        assert upd.status_code == 200
+        body = upd.json()
+        assert body["name"] == "已修复的测试源"
+        assert body["folder"] == "工程技术"
+        assert body["poll_interval_minutes"] == 60
+        assert body["auto_extract_fulltext"] is False
+        assert body["fetch_error_count"] == 0
+        assert body["last_error"] is None
+
+        # Diagnose endpoint blocks private SSRF URLs cleanly with actionable suggestions
+        diag = v2_client.post("/api/sources/diagnose", json={"url": "http://127.0.0.1:8000/secret"})
+        assert diag.status_code == 200
+        djson = diag.json()
+        assert djson["success"] is False
+        assert djson["error_type"] == "invalid_url"
+        assert len(djson["suggestions"]) >= 1

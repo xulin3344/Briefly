@@ -1,5 +1,14 @@
-import type { AIConfig, AIUsageSummary, KeywordRule, MCPInfo, RSSSource, WebhookConfig } from '@briefly/domain';
 import {
+  formatRelativeTime,
+  type AIConfig,
+  type AIUsageSummary,
+  type KeywordRule,
+  type MCPInfo,
+  type RSSSource,
+  type WebhookConfig,
+} from '@briefly/domain';
+import {
+  AlertTriangle,
   Bell,
   Bot,
   Check,
@@ -7,23 +16,27 @@ import {
   Download,
   Filter,
   Loader2,
+  Pencil,
   Play,
   Plus,
   RefreshCw,
   Rss,
+  Search,
   Send,
   ShieldCheck,
+  Stethoscope,
   Terminal,
   Trash2,
   Upload,
 } from 'lucide-react';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { brieflyApi } from '../lib/client';
 
 interface ControlCenterProps {
   sources: RSSSource[];
   onRefreshAll: () => void;
   onOpenAddFeed: () => void;
+  onEditSource: (source: RSSSource, autoDiagnose?: boolean) => void;
   onNotify: (msg: string, type?: 'success' | 'error' | 'info') => void;
 }
 
@@ -33,9 +46,14 @@ export const ControlCenter: React.FC<ControlCenterProps> = ({
   sources,
   onRefreshAll,
   onOpenAddFeed,
+  onEditSource,
   onNotify,
 }) => {
   const [tab, setTab] = useState<TabKey>('sources');
+  const [sourceSearch, setSourceSearch] = useState('');
+  const [sourceFilter, setSourceFilter] = useState<'all' | 'healthy' | 'error' | 'paused'>('all');
+  const [fetchingSourceId, setFetchingSourceId] = useState<number | null>(null);
+  const [testingSourceId, setTestingSourceId] = useState<number | null>(null);
   const [rules, setRules] = useState<KeywordRule[]>([]);
   const [newRuleText, setNewRuleText] = useState('');
   const [newRuleMode, setNewRuleMode] = useState<'watch' | 'mute'>('watch');
@@ -188,8 +206,30 @@ export const ControlCenter: React.FC<ControlCenterProps> = ({
     }
   };
 
+  const errorSourceCount = useMemo(() => sources.filter((s) => s.fetch_error_count > 0).length, [sources]);
+  const pausedSourceCount = useMemo(() => sources.filter((s) => !s.enabled).length, [sources]);
+
+  const filteredSources = useMemo(() => {
+    const q = sourceSearch.trim().toLowerCase();
+    return sources.filter((s) => {
+      if (sourceFilter === 'error' && s.fetch_error_count <= 0) return false;
+      if (sourceFilter === 'paused' && s.enabled) return false;
+      if (sourceFilter === 'healthy' && (!s.enabled || s.fetch_error_count > 0)) return false;
+      if (!q) return true;
+      return (
+        s.name.toLowerCase().includes(q) ||
+        s.url.toLowerCase().includes(q) ||
+        (s.folder || '').toLowerCase().includes(q)
+      );
+    });
+  }, [sources, sourceSearch, sourceFilter]);
+
   const tabs: Array<{ id: TabKey; label: string; icon: React.ReactNode }> = [
-    { id: 'sources', label: '订阅源 & OPML', icon: <Rss className="w-3.5 h-3.5" /> },
+    {
+      id: 'sources',
+      label: errorSourceCount > 0 ? `订阅源管理 (${errorSourceCount} 异常)` : `订阅源管理 (${sources.length})`,
+      icon: <Rss className="w-3.5 h-3.5" />,
+    },
     { id: 'rules', label: '双模规则引擎', icon: <Filter className="w-3.5 h-3.5" /> },
     { id: 'ai', label: 'AI 分层与账本', icon: <Bot className="w-3.5 h-3.5" /> },
     { id: 'webhook', label: 'Webhook 去重推送', icon: <Bell className="w-3.5 h-3.5" /> },
@@ -243,17 +283,17 @@ export const ControlCenter: React.FC<ControlCenterProps> = ({
           ))}
         </div>
 
-        {/* TAB 1: Sources & OPML */}
+        {/* TAB 1: Sources & OPML & Diagnostics */}
         {tab === 'sources' && (
           <div className="p-6 rounded-3xl border space-y-4" style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}>
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h2 className="font-editorial text-lg font-bold">RSS / Atom / JSON / RSSHub 订阅源</h2>
+                <h2 className="font-editorial text-lg font-bold">订阅源管理、修改与健康诊断</h2>
                 <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                  已开启 Conditional GET (ETag/Last-Modified) 增量抓取与 SSRF 内网防护。
+                  支持随时修改源名称、RSS 地址（含 rsshub://）、分组与抓取频率；遇到异常源可一键诊断排查或自动探测修复。
                 </p>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
                 <input ref={opmlFileRef} type="file" accept=".opml,.xml" onChange={handleOpmlImportFile} className="hidden" />
                 <button
                   onClick={() => opmlFileRef.current?.click()}
@@ -282,75 +322,214 @@ export const ControlCenter: React.FC<ControlCenterProps> = ({
               </div>
             </div>
 
-            <div className="space-y-2">
-              {sources.map((src) => (
-                <div
-                  key={src.id}
-                  className="p-4 rounded-2xl border flex items-center justify-between gap-3"
-                  style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border)' }}
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
-                      <span className="font-semibold text-sm truncate">{src.name}</span>
-                      <span className="px-2 py-0.5 rounded-full text-[10px]" style={{ backgroundColor: 'var(--surface-muted)', color: 'var(--text-secondary)' }}>
-                        {src.folder}
-                      </span>
-                      <span
-                        className="px-2 py-0.5 rounded-full text-[10px] font-semibold"
-                        style={{
-                          backgroundColor: src.enabled ? 'var(--teal-soft)' : 'var(--surface-muted)',
-                          color: src.enabled ? 'var(--teal)' : 'var(--text-muted)',
-                        }}
-                      >
-                        {src.enabled ? '运行中' : '已暂停'}
-                      </span>
-                    </div>
-                    <p className="text-[11px] truncate mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                      {src.url} · 周期 {src.poll_interval_minutes}m · 错误 {src.fetch_error_count} 次
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      onClick={async () => {
-                        try {
-                          const r = await brieflyApi.fetchSource(src.id);
-                          onRefreshAll();
-                          onNotify(r.message, 'success');
-                        } catch (err) {
-                          onNotify((err as Error).message, 'error');
-                        }
-                      }}
-                      title="立即抓取"
-                      className="p-2 rounded-xl border cursor-pointer"
-                      style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)', color: 'var(--teal)' }}
-                    >
-                      <RefreshCw className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      onClick={async () => {
-                        await brieflyApi.toggleSource(src.id);
-                        onRefreshAll();
-                      }}
-                      className="px-2.5 py-1.5 rounded-xl text-xs border cursor-pointer"
-                      style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
-                    >
-                      {src.enabled ? '暂停' : '启用'}
-                    </button>
-                    <button
-                      onClick={async () => {
-                        if (!confirm(`确认删除「${src.name}」及其所有未收藏文章？`)) return;
-                        await brieflyApi.deleteSource(src.id);
-                        onRefreshAll();
-                        onNotify('已删除订阅源', 'success');
-                      }}
-                      className="p-2 rounded-xl border cursor-pointer"
-                      style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)', color: 'var(--danger)' }}
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
+            {/* Search & Health Filter Bar */}
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <div className="relative flex-1 min-w-[200px] max-w-sm">
+                <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2" style={{ color: 'var(--text-muted)' }} />
+                <input
+                  type="text"
+                  value={sourceSearch}
+                  onChange={(e) => setSourceSearch(e.target.value)}
+                  placeholder="搜索订阅源名称、URL 或分组…"
+                  className="w-full pl-8 pr-3 py-1.5 rounded-xl text-xs border outline-none"
+                  style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border)', color: 'var(--text)' }}
+                />
+              </div>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {([
+                  { id: 'all', label: `全部 (${sources.length})` },
+                  { id: 'healthy', label: `正常 (${sources.length - errorSourceCount - pausedSourceCount})` },
+                  { id: 'error', label: `存在异常 (${errorSourceCount})` },
+                  { id: 'paused', label: `已暂停 (${pausedSourceCount})` },
+                ] as const).map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setSourceFilter(f.id)}
+                    className="px-2.5 py-1 rounded-full text-[11px] font-medium border cursor-pointer"
+                    style={{
+                      backgroundColor:
+                        sourceFilter === f.id
+                          ? f.id === 'error'
+                            ? 'var(--danger)'
+                            : 'var(--text)'
+                          : 'var(--bg-elevated)',
+                      color:
+                        sourceFilter === f.id
+                          ? '#fff'
+                          : f.id === 'error' && errorSourceCount > 0
+                            ? 'var(--danger)'
+                            : 'var(--text-secondary)',
+                      borderColor: sourceFilter === f.id ? 'transparent' : 'var(--border)',
+                    }}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-2.5">
+              {filteredSources.length === 0 ? (
+                <div className="py-10 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
+                  当前筛选下没有匹配的订阅源。
                 </div>
-              ))}
+              ) : (
+                filteredSources.map((src) => {
+                  const hasError = src.fetch_error_count > 0;
+                  return (
+                    <div
+                      key={src.id}
+                      className="p-4 rounded-2xl border space-y-2.5"
+                      style={{
+                        backgroundColor: 'var(--bg-elevated)',
+                        borderColor: hasError ? 'rgba(185,28,28,0.4)' : 'var(--border)',
+                      }}
+                    >
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-semibold text-sm truncate">{src.name}</span>
+                            <span className="px-2 py-0.5 rounded-full text-[10px]" style={{ backgroundColor: 'var(--surface-muted)', color: 'var(--text-secondary)' }}>
+                              {src.folder}
+                            </span>
+                            {hasError ? (
+                              <span
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold"
+                                style={{ backgroundColor: 'rgba(185,28,28,0.12)', color: 'var(--danger)' }}
+                              >
+                                <AlertTriangle className="w-2.5 h-2.5" />
+                                抓取异常 ×{src.fetch_error_count}
+                              </span>
+                            ) : (
+                              <span
+                                className="px-2 py-0.5 rounded-full text-[10px] font-semibold"
+                                style={{
+                                  backgroundColor: src.enabled ? 'var(--teal-soft)' : 'var(--surface-muted)',
+                                  color: src.enabled ? 'var(--teal)' : 'var(--text-muted)',
+                                }}
+                              >
+                                {src.enabled ? '运行中' : '已暂停'}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11px] truncate mt-1 font-mono-code" style={{ color: 'var(--text-muted)' }}>
+                            {src.url}
+                          </p>
+                          <p className="text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                            周期 {src.poll_interval_minutes}m · 上次抓取 {src.last_fetched ? formatRelativeTime(src.last_fetched) : '尚未抓取'} · 未读 {src.unread_count} 篇
+                          </p>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+                          <button
+                            onClick={() => onEditSource(src, hasError)}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-semibold border cursor-pointer"
+                            style={{
+                              backgroundColor: hasError ? 'var(--danger)' : 'var(--surface)',
+                              borderColor: hasError ? 'var(--danger)' : 'var(--teal)',
+                              color: hasError ? '#fff' : 'var(--teal)',
+                            }}
+                          >
+                            <Pencil className="w-3 h-3" />
+                            <span>{hasError ? '诊断修复' : '编辑设置'}</span>
+                          </button>
+
+                          <button
+                            onClick={async () => {
+                              setTestingSourceId(src.id);
+                              try {
+                                const r = await brieflyApi.testSource(src.id);
+                                onRefreshAll();
+                                onNotify(r.message, r.success ? 'success' : 'error');
+                                if (!r.success) onEditSource(src, true);
+                              } catch (err) {
+                                onNotify((err as Error).message, 'error');
+                              } finally {
+                                setTestingSourceId(null);
+                              }
+                            }}
+                            disabled={testingSourceId === src.id}
+                            title="测试连接连通性"
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs border cursor-pointer disabled:opacity-50"
+                            style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+                          >
+                            {testingSourceId === src.id ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <Stethoscope className="w-3 h-3" />
+                            )}
+                            <span>测试</span>
+                          </button>
+
+                          <button
+                            onClick={async () => {
+                              setFetchingSourceId(src.id);
+                              try {
+                                const r = await brieflyApi.fetchSource(src.id);
+                                onRefreshAll();
+                                onNotify(r.message, 'success');
+                              } catch (err) {
+                                onRefreshAll();
+                                onNotify((err as Error).message, 'error');
+                              } finally {
+                                setFetchingSourceId(null);
+                              }
+                            }}
+                            disabled={fetchingSourceId === src.id}
+                            title="立即抓取"
+                            className="p-2 rounded-xl border cursor-pointer disabled:opacity-50"
+                            style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)', color: 'var(--teal)' }}
+                          >
+                            <RefreshCw className={`w-3.5 h-3.5 ${fetchingSourceId === src.id ? 'animate-spin' : ''}`} />
+                          </button>
+
+                          <button
+                            onClick={async () => {
+                              await brieflyApi.toggleSource(src.id);
+                              onRefreshAll();
+                            }}
+                            className="px-2.5 py-1.5 rounded-xl text-xs border cursor-pointer"
+                            style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+                          >
+                            {src.enabled ? '暂停' : '启用'}
+                          </button>
+
+                          <button
+                            onClick={async () => {
+                              if (!confirm(`确认删除「${src.name}」及其所有未收藏文章？`)) return;
+                              await brieflyApi.deleteSource(src.id);
+                              onRefreshAll();
+                              onNotify('已删除订阅源', 'success');
+                            }}
+                            title="删除订阅源"
+                            className="p-2 rounded-xl border cursor-pointer"
+                            style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)', color: 'var(--danger)' }}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+
+                      {src.last_error && (
+                        <div
+                          className="px-3 py-2 rounded-xl text-[11px] flex items-center justify-between gap-2"
+                          style={{ backgroundColor: 'rgba(185,28,28,0.07)', color: 'var(--danger)' }}
+                        >
+                          <span className="truncate">最近错误：{src.last_error}</span>
+                          <button
+                            type="button"
+                            onClick={() => onEditSource(src, true)}
+                            className="underline font-semibold shrink-0 cursor-pointer"
+                          >
+                            查看排查建议
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
             </div>
           </div>
         )}
@@ -501,7 +680,7 @@ export const ControlCenter: React.FC<ControlCenterProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold mb-1">轻量高速模型（批量分诊/打分/TL;DR）</label>
+                  <label className="block text-xs font-semibold mb-1">轻量高速模型（批量分诊 / 实时双语翻译 / TL;DR）</label>
                   <input
                     type="text"
                     value={aiCfg.model}
@@ -512,7 +691,7 @@ export const ControlCenter: React.FC<ControlCenterProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold mb-1">强推理模型（双语精翻/RAG 对话/每日晨报）</label>
+                  <label className="block text-xs font-semibold mb-1">强推理模型（深度 AI 对话 / 全库 RAG / 每日晨报）</label>
                   <input
                     type="text"
                     value={aiCfg.smart_model}

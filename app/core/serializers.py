@@ -102,7 +102,29 @@ def serialize_article(
         data["content"] = article.content
         data["content_html"] = clean_html
         data["content_markdown"] = getattr(article, "content_markdown", None)
-        data["bilingual_blocks"] = _safe_json_load(getattr(article, "bilingual_blocks_json", None), [])
+
+        raw_bilingual = _safe_json_load(getattr(article, "bilingual_blocks_json", None), None)
+        if isinstance(raw_bilingual, dict) and isinstance(raw_bilingual.get("blocks"), list):
+            blocks = []
+            for blk in raw_bilingual["blocks"]:
+                item = dict(blk)
+                if proxy_images and item.get("kind") == "img" and item.get("src"):
+                    src = str(item["src"])
+                    if src.startswith(("http://", "https://")):
+                        item["src"] = build_signed_proxy_url(src) or src
+                blocks.append(item)
+            data["bilingual_blocks"] = blocks
+            data["bilingual_meta"] = {
+                "source_language": raw_bilingual.get("source_language"),
+                "target_language": raw_bilingual.get("target_language"),
+                "translated_title": raw_bilingual.get("translated_title"),
+            }
+        elif isinstance(raw_bilingual, list):
+            data["bilingual_blocks"] = raw_bilingual
+            data["bilingual_meta"] = None
+        else:
+            data["bilingual_blocks"] = []
+            data["bilingual_meta"] = None
 
     return data
 

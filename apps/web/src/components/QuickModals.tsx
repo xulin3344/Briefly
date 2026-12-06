@@ -1,5 +1,5 @@
 import type { Article, DiscoveredFeed } from '@briefly/domain';
-import { Link2, Loader2, Plus, Radar, Sparkles, X } from 'lucide-react';
+import { AlertTriangle, Link2, Loader2, Plus, Radar, Sparkles, X } from 'lucide-react';
 import React, { useState } from 'react';
 import { brieflyApi } from '../lib/client';
 
@@ -15,6 +15,7 @@ export const AddFeedModal: React.FC<AddFeedModalProps> = ({ open, onClose, onAdd
   const [folder, setFolder] = useState('AI & 科技');
   const [discovering, setDiscovering] = useState(false);
   const [feeds, setFeeds] = useState<DiscoveredFeed[]>([]);
+  const [probeError, setProbeError] = useState<string | null>(null);
   const [addingUrl, setAddingUrl] = useState<string | null>(null);
 
   if (!open) return null;
@@ -31,21 +32,30 @@ export const AddFeedModal: React.FC<AddFeedModalProps> = ({ open, onClose, onAdd
     if (!urlInput.trim()) return;
     setDiscovering(true);
     setFeeds([]);
+    setProbeError(null);
     try {
       const res = await brieflyApi.discoverFeeds(urlInput.trim());
       if (res.success && res.feeds.length > 0) {
         setFeeds(res.feeds);
       } else {
-        onNotify(res.message || '未发现有效订阅源，请检查地址', 'error');
+        const msg = res.message || '未发现有效订阅源，请检查地址';
+        setProbeError(msg);
+        onNotify(msg, 'error');
       }
     } catch (err) {
-      onNotify((err as Error).message || '探测失败', 'error');
+      const msg = (err as Error).message || '探测失败';
+      setProbeError(msg);
+      onNotify(msg, 'error');
     } finally {
       setDiscovering(false);
     }
   };
 
-  const handleSubscribe = async (feed: { title: string; url: string; description?: string }, targetFolder?: string) => {
+  const handleSubscribe = async (
+    feed: { title: string; url: string; description?: string },
+    targetFolder?: string,
+    skipValidation = false,
+  ) => {
     setAddingUrl(feed.url);
     try {
       const created = await brieflyApi.createSource({
@@ -53,13 +63,23 @@ export const AddFeedModal: React.FC<AddFeedModalProps> = ({ open, onClose, onAdd
         url: feed.url,
         folder: targetFolder || folder || '默认订阅',
         description: feed.description,
+        skip_validation: skipValidation,
       });
       onAdded();
-      onNotify(`已订阅「${created.name}」，正在后台抓取文章…`, 'success');
-      brieflyApi.fetchSource(created.id).then(onAdded).catch(() => {});
+      onNotify(
+        skipValidation
+          ? `已强制保存「${created.name}」，可随时在「我的订阅」悬停点击铅笔图标修改或诊断`
+          : `已订阅「${created.name}」，正在后台抓取文章…`,
+        'success',
+      );
+      if (!skipValidation) {
+        brieflyApi.fetchSource(created.id).then(onAdded).catch(() => {});
+      }
       onClose();
     } catch (err) {
-      onNotify((err as Error).message || '订阅失败', 'error');
+      const msg = (err as Error).message || '订阅失败';
+      setProbeError(msg);
+      onNotify(msg, 'error');
     } finally {
       setAddingUrl(null);
     }
@@ -123,6 +143,48 @@ export const AddFeedModal: React.FC<AddFeedModalProps> = ({ open, onClose, onAdd
             />
           </div>
         </form>
+
+        {probeError && (
+          <div
+            className="p-3.5 rounded-2xl border space-y-2 text-xs"
+            style={{ backgroundColor: 'var(--accent-soft)', borderColor: 'var(--accent)' }}
+          >
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" style={{ color: 'var(--accent)' }} />
+              <div className="space-y-1">
+                <div className="font-bold" style={{ color: 'var(--accent)' }}>
+                  探测或验证未通过：{probeError}
+                </div>
+                <p className="text-[11px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                  常见处理办法：① 确认输入的是完整域名或 RSS 链接；② 无原生 RSS 的站点可尝试{' '}
+                  <code className="font-mono-code">rsshub://</code> 路由；③ 如果目标源仅暂时超时，可先跳过校验保存，后续随时在侧边栏悬停点铅笔图标进行修改或诊断。
+                </p>
+              </div>
+            </div>
+            {urlInput.trim() && (
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const cleanUrl = urlInput.trim();
+                    let fallbackName = cleanUrl;
+                    try {
+                      fallbackName = new URL(cleanUrl.startsWith('http') ? cleanUrl : `https://${cleanUrl}`).hostname;
+                    } catch {
+                      // keep cleanUrl
+                    }
+                    handleSubscribe({ title: fallbackName, url: cleanUrl }, folder, true);
+                  }}
+                  disabled={addingUrl === urlInput.trim()}
+                  className="px-3 py-1.5 rounded-xl text-[11px] font-semibold border cursor-pointer"
+                  style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--accent)', color: 'var(--accent)' }}
+                >
+                  跳过校验先保存（稍后编辑/诊断）
+                </button>
+              </div>
+            )}
+          </div>
+        )}
 
         {feeds.length > 0 && (
           <div className="space-y-2">

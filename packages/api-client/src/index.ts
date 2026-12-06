@@ -17,6 +17,8 @@ import type {
   KeywordRule,
   MCPInfo,
   RSSSource,
+  SourceDiagnoseResult,
+  SourceUpdatePayload,
   StarterPack,
   Statistics,
   StoryCluster,
@@ -176,10 +178,11 @@ export class BrieflyClient {
     targetLanguage: string,
     onFrame: (frame: SSEFrame) => void,
     signal?: AbortSignal,
+    force = false,
   ): Promise<void> {
     return this.transport.streamSSE(
       this.url(`/api/v2/articles/${id}/translate/stream`),
-      { method: 'POST', headers: this.headers(), body: { target_language: targetLanguage }, signal },
+      { method: 'POST', headers: this.headers(), body: { target_language: targetLanguage, force }, signal },
       onFrame,
     );
   }
@@ -311,6 +314,28 @@ export class BrieflyClient {
       method: 'POST',
       headers: this.headers(),
       body: payload,
+    });
+  }
+
+  updateSource(id: number, payload: SourceUpdatePayload): Promise<RSSSource> {
+    return this.transport.request(this.url(`/api/sources/${id}`), {
+      method: 'PUT',
+      headers: this.headers(),
+      body: payload,
+    });
+  }
+
+  testSource(id: number): Promise<SourceDiagnoseResult> {
+    return this.transport.request(this.url(`/api/sources/${id}/test`), {
+      headers: this.headers(),
+    });
+  }
+
+  diagnoseFeedUrl(url: string): Promise<SourceDiagnoseResult> {
+    return this.transport.request(this.url('/api/sources/diagnose'), {
+      method: 'POST',
+      headers: this.headers(),
+      body: { url },
     });
   }
 

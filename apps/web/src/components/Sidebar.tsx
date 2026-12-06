@@ -15,10 +15,12 @@ import {
   Moon,
   Newspaper,
   PanelLeftClose,
+  Pencil,
   Plus,
   Radar,
   Search,
   Settings,
+  SlidersHorizontal,
   Sparkles,
   Sun,
   SunMedium,
@@ -55,6 +57,8 @@ interface SidebarProps {
   onOpenClipper: () => void;
   onOpenCommandPalette: () => void;
   onOpenGlobalAsk: () => void;
+  onEditSource: (source: RSSSource, autoDiagnose?: boolean) => void;
+  onManageSources: () => void;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -75,6 +79,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenClipper,
   onOpenCommandPalette,
   onOpenGlobalAsk,
+  onEditSource,
+  onManageSources,
 }) => {
   const [collapsedFolders, setCollapsedFolders] = useState<Record<string, boolean>>({});
   const grouped = useMemo(() => groupSourcesByFolder(sources), [sources]);
@@ -250,11 +256,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </div>
 
       {/* Subscriptions Tree */}
-      <div className="mt-3 px-3 flex items-center justify-between">
-        <span className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
+      <div className="mt-3 px-3 flex items-center justify-between gap-1">
+        <span className="text-[11px] font-semibold uppercase tracking-wider truncate" style={{ color: 'var(--text-muted)' }}>
           我的订阅 ({sources.length})
         </span>
-        <div className="flex items-center gap-0.5">
+        <div className="flex items-center gap-0.5 shrink-0">
+          <button
+            onClick={onManageSources}
+            title="集中管理、编辑与诊断全部订阅源"
+            className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[10.5px] font-medium transition-colors cursor-pointer hover:opacity-80"
+            style={{ backgroundColor: 'var(--surface-muted)', color: 'var(--text-secondary)' }}
+          >
+            <SlidersHorizontal className="w-2.5 h-2.5" />
+            <span>管理</span>
+          </button>
           <button
             onClick={onOpenClipper}
             title="网页剪藏 / 稍后阅读"
@@ -326,11 +341,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <div className="pl-4 mt-0.5 space-y-0.5">
                     {folderSources.map((src) => {
                       const isSelected = selectedSourceId === src.id;
+                      const hasError = src.fetch_error_count > 0;
                       return (
-                        <button
+                        <div
                           key={src.id}
                           onClick={() => onSelectSource(src.id)}
-                          className="w-full flex items-center justify-between px-2 py-1.5 rounded-lg text-xs transition-colors cursor-pointer"
+                          role="button"
+                          tabIndex={0}
+                          onKeyDown={(e) => e.key === 'Enter' && onSelectSource(src.id)}
+                          className="group w-full flex items-center justify-between px-2 py-1.5 rounded-lg text-xs transition-colors cursor-pointer"
                           style={{
                             backgroundColor: isSelected ? 'var(--accent-soft)' : 'transparent',
                             color: isSelected
@@ -354,30 +373,49 @@ export const Sidebar: React.FC<SidebarProps> = ({
                               <span
                                 className="w-2 h-2 rounded-full shrink-0"
                                 style={{
-                                  backgroundColor:
-                                    src.fetch_error_count > 0
-                                      ? 'var(--danger)'
-                                      : src.enabled
-                                        ? 'var(--teal)'
-                                        : 'var(--border-strong)',
+                                  backgroundColor: hasError
+                                    ? 'var(--danger)'
+                                    : src.enabled
+                                      ? 'var(--teal)'
+                                      : 'var(--border-strong)',
                                 }}
                               />
                             )}
                             <span className="truncate">{src.name}</span>
                           </span>
                           <span className="flex items-center gap-1 shrink-0 ml-1">
-                            {src.fetch_error_count > 0 && (
-                              <span title={src.last_error || '抓取异常'}>
-                                <AlertCircle className="w-3 h-3" style={{ color: 'var(--danger)' }} />
-                              </span>
+                            {hasError && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onEditSource(src, true);
+                                }}
+                                title={`抓取异常（点击诊断与修复）：${src.last_error || ''}`}
+                                className="p-0.5 rounded hover:opacity-80 cursor-pointer"
+                              >
+                                <AlertCircle className="w-3.5 h-3.5" style={{ color: 'var(--danger)' }} />
+                              </button>
                             )}
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onEditSource(src, false);
+                              }}
+                              title="编辑订阅源设置、诊断或删除"
+                              className="p-0.5 rounded opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
+                              style={{ color: 'var(--text-muted)' }}
+                            >
+                              <Pencil className="w-3 h-3" />
+                            </button>
                             {src.unread_count > 0 && (
                               <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
                                 {src.unread_count}
                               </span>
                             )}
                           </span>
-                        </button>
+                        </div>
                       );
                     })}
                   </div>

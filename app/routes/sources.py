@@ -11,7 +11,7 @@ from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -48,7 +48,9 @@ class RSSSourceUpdate(BaseModel):
     description: Optional[str] = None
     folder: Optional[str] = None
     enabled: Optional[bool] = None
+    poll_interval_minutes: Optional[int] = Field(None, ge=5, le=1440)
     auto_extract_fulltext: Optional[bool] = None
+    reset_errors: Optional[bool] = None
 
 
 class DiscoverRequest(BaseModel):
@@ -112,6 +114,12 @@ async def list_sources(
 @router.post("/discover")
 async def discover_feed_endpoint(payload: DiscoverRequest):
     return await rss_service.discover_feeds(payload.url)
+
+
+@router.post("/diagnose")
+async def diagnose_feed_url_endpoint(payload: DiscoverRequest):
+    """Run live connection & repair diagnostics on any RSS/Atom/JSON/RSSHub URL (even before saving)."""
+    return await rss_service.diagnose_rss_url(payload.url)
 
 
 @router.get("/opml/export")
@@ -227,24 +235,54 @@ async def update_source(source_id: int, item: RSSSourceUpdate, db: AsyncSession 
         raise HTTPException(status_code=404, detail="RSS 源不存在")
 
     if item.name is not None:
-        source.name = item.name.strip()
+        cleaned_name = item.name.strip()
+        if not cleaned_name:
+            raise HTTPException(status_code=400, detail="订阅源名称不能为空")
+        source.name = cleaned_name
+
+    url_changed = False
     if item.url is not None:
+        resolved = resolve_rsshub_url(item.url.strip())
         try:
-            source.url = validate_external_url(item.url)
+            safe_url = validate_external_url(resolved)
         except UnsafeURLError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if safe_url != source.url:
+            dup = await db.execute(
+                select(RSSSource.id).where(RSSSource.url == safe_url, RSSSource.id != source_id)
+            )
+            if dup.scalar_one_or_none() is not None:
+                raise HTTPException(status_code=400, detail="该 RSS 订阅地址已存在于其他订阅源中")
+            source.url = safe_url
+            source.etag = None
+            source.last_modified = None
+            source.next_fetch_at = None
+            url_changed = True
+
     if item.description is not None:
-        source.description = item.description
+        source.description = item.description.strip() or None
     if item.folder is not None:
         source.folder = item.folder.strip() or "默认订阅"
     if item.enabled is not None:
         source.enabled = item.enabled
+    if item.poll_interval_minutes is not None:
+        source.poll_interval_minutes = item.poll_interval_minutes
     if item.auto_extract_fulltext is not None:
         source.auto_extract_fulltext = item.auto_extract_fulltext
+    if url_changed or item.reset_errors:
+        source.fetch_error_count = 0
+        source.last_error = None
 
     await db.commit()
     await db.refresh(source)
-    return RSSSourceResponse(**serialize_rss_source(source, unread_count=0))
+
+    unread_res = await db.execute(
+        select(func.count(Article.id)).where(
+            and_(Article.source_id == source.id, Article.is_read == False, Article.is_muted == False)
+        )
+    )
+    unread_count = int(unread_res.scalar() or 0)
+    return RSSSourceResponse(**serialize_rss_source(source, unread_count=unread_count))
 
 
 @router.delete("/{source_id}", status_code=204)
@@ -307,4 +345,16 @@ async def test_source(source_id: int, db: AsyncSession = Depends(get_db)):
     source = await db.get(RSSSource, source_id)
     if not source:
         raise HTTPException(status_code=404, detail="RSS 源不存在")
-    return await rss_service.test_rss_connection(source.url)
+    result = await rss_service.diagnose_rss_url(source.url)
+    if result.get("success"):
+        source.fetch_error_count = 0
+        source.last_error = None
+        if result.get("site_url") and not source.site_url:
+            source.site_url = result["site_url"]
+        if result.get("favicon_url") and not source.favicon_url:
+            source.favicon_url = result["favicon_url"]
+        await db.commit()
+    else:
+        source.last_error = str(result.get("message") or "连接测试失败")[:500]
+        await db.commit()
+    return result

@@ -35,6 +35,7 @@ from tenacity import (
 from app.config import settings
 from app.core.logging import get_logger
 from app.core.sanitizer import (
+    detect_dominant_language,
     estimate_reading_time,
     extract_first_image,
     html_to_plain_text,
@@ -71,12 +72,7 @@ class RSSTimeoutError(RSSFetchError):
 
 
 def detect_language(text: str) -> str:
-    if not text:
-        return "zh"
-    cjk_chars = len(_CJK_DETECT_RE.findall(text[:600]))
-    if cjk_chars >= 12 or (len(text) > 0 and cjk_chars / min(len(text), 600) > 0.12):
-        return "zh"
-    return "en"
+    return detect_dominant_language(text)
 
 
 def parse_date(date_str: Optional[str], parsed_struct: Any = None) -> Optional[datetime]:
@@ -684,30 +680,132 @@ def _ensure_utc(dt: datetime) -> datetime:
     return dt.astimezone(timezone.utc)
 
 
-async def test_rss_connection(url: str) -> Dict[str, Any]:
-    """Validate and preview an RSS/Atom/JSON feed URL with SSRF protection."""
+async def diagnose_rss_url(url: str) -> Dict[str, Any]:
+    """
+    Rich live health diagnostics for an RSS/Atom/JSON/RSSHub URL:
+    - Measures latency & HTTP status
+    - Supports RSS 2.0, Atom, and JSON Feed
+    - Detects WAF/403/404/HTML-page/timeout errors with concrete Chinese repair suggestions
+    - Automatically discovers candidate RSS URLs when given a homepage or moved URL (404/HTML)
+    """
+    import json
+    import time
+
+    started = time.monotonic()
+    resolved_input = resolve_rsshub_url(url)
     try:
-        safe_url = validate_external_url(url)
+        safe_url = validate_external_url(resolved_input)
     except UnsafeURLError as exc:
-        return {"success": False, "message": str(exc), "entry_count": 0}
+        return {
+            "success": False,
+            "error_type": "invalid_url",
+            "message": str(exc),
+            "entry_count": 0,
+            "latency_ms": 0,
+            "suggestions": ["请检查订阅地址格式，必须为公网可访问的 http://、https:// 或 rsshub:// 地址"],
+            "candidate_feeds": [],
+        }
 
     try:
         async with httpx.AsyncClient(
-            timeout=settings.REQUEST_TIMEOUT,
+            timeout=min(settings.REQUEST_TIMEOUT, 20),
             follow_redirects=True,
-            headers={"User-Agent": USER_AGENT},
+            headers={
+                "User-Agent": USER_AGENT,
+                "Accept": "application/rss+xml, application/atom+xml, application/feed+json, application/xml, text/xml;q=0.9, */*;q=0.8",
+            },
         ) as client:
             response = await client.get(safe_url)
-            response.raise_for_status()
+            latency_ms = int((time.monotonic() - started) * 1000)
+            status_code = response.status_code
             payload = response.content
+            content_type = (response.headers.get("content-type") or "").lower()
+            raw_text = response.text
+
+        if status_code in (403, 429, 503) or is_antibot_or_challenge_page(raw_text, "", status_code):
+            return {
+                "success": False,
+                "error_type": "waf_blocked",
+                "status_code": status_code,
+                "latency_ms": latency_ms,
+                "entry_count": 0,
+                "message": f"目标站点触发安全检测或拒绝自动抓取 (HTTP {status_code})",
+                "suggestions": [
+                    "该站点启用了反爬/访问频率限制，可尝试更换为 rsshub:// 路由地址",
+                    "也可以在下方输入该站点主域名点击「自动探测修正」查找官方 Feed 地址",
+                    "如暂时无法恢复，可先关闭「启用自动抓取」保留已有文章，避免反复报错",
+                ],
+                "candidate_feeds": [],
+            }
+
+        if status_code >= 400:
+            parsed_u = urlparse(safe_url)
+            origin_url = f"{parsed_u.scheme}://{parsed_u.netloc}"
+            discovered = await discover_feeds(origin_url) if status_code in (404, 410) else {"feeds": []}
+            cands = [f for f in (discovered.get("feeds") or []) if f.get("url") != safe_url]
+            return {
+                "success": False,
+                "error_type": "http_error",
+                "status_code": status_code,
+                "latency_ms": latency_ms,
+                "entry_count": 0,
+                "message": f"订阅地址返回 HTTP {status_code}（地址可能已失效或迁移）",
+                "suggestions": [
+                    "订阅源地址可能已更换，可尝试下方自动探测到的候选地址一键替换" if cands else "请确认 URL 是否拼写正确，或访问原网站查找最新 RSS 地址",
+                    "若该网站已下线 RSS，可在「发现源广场」寻找同类替代信息源，或直接删除此源",
+                ],
+                "candidate_feeds": cands,
+            }
+
+        # Check JSON Feed first
+        if "json" in content_type or raw_text.lstrip().startswith("{"):
+            try:
+                jdata = json.loads(raw_text)
+                if isinstance(jdata, dict) and isinstance(jdata.get("items"), list):
+                    title = str(jdata.get("title") or urlparse(safe_url).netloc)
+                    site_url = sanitize_link_url(jdata.get("home_page_url"))
+                    favicon = sanitize_link_url(jdata.get("favicon") or jdata.get("icon"))
+                    return {
+                        "success": True,
+                        "status_code": status_code,
+                        "latency_ms": latency_ms,
+                        "message": f"JSON Feed 验证通过（{len(jdata['items'])} 篇文章 · {latency_ms}ms）",
+                        "title": title,
+                        "description": html_to_plain_text(str(jdata.get("description") or ""), 200),
+                        "resolved_url": safe_url,
+                        "site_url": site_url,
+                        "favicon_url": favicon,
+                        "entry_count": len(jdata["items"]),
+                        "suggestions": [],
+                        "candidate_feeds": [],
+                    }
+            except ValueError:
+                pass
 
         feed = await asyncio.to_thread(feedparser.parse, payload)
         entries = getattr(feed, "entries", None) or []
         if feed.bozo and not entries:
+            # Might be a normal HTML webpage — automatically discover real RSS links!
+            cands: list[dict[str, Any]] = []
+            if "html" in content_type or "<html" in raw_text[:600].lower():
+                disc = await discover_feeds(safe_url)
+                cands = [f for f in (disc.get("feeds") or []) if f.get("url") != safe_url]
             return {
                 "success": False,
-                "message": "RSS 解析失败，该地址可能不是有效的 Feed 订阅源",
+                "error_type": "not_a_feed",
+                "status_code": status_code,
+                "latency_ms": latency_ms,
                 "entry_count": 0,
+                "message": (
+                    "当前填写的是普通网页而非 RSS 地址，已为你自动探测到可用订阅源"
+                    if cands
+                    else "RSS 解析失败：该地址返回的内容不是有效的 RSS / Atom / JSON Feed"
+                ),
+                "suggestions": [
+                    "点击下方探测到的真实 Feed 地址即可一键替换并修复" if cands else "请确认该链接以 /feed、/rss、/atom.xml 等有效 Feed 结尾",
+                    "如是微信公众号/知乎/B站等无原生 RSS 站点，请使用 rsshub:// 路由格式",
+                ],
+                "candidate_feeds": cands,
             }
 
         feed_info = getattr(feed, "feed", {}) or {}
@@ -720,20 +818,52 @@ async def test_rss_connection(url: str) -> Dict[str, Any]:
 
         return {
             "success": True,
-            "message": "RSS 连接验证成功",
+            "status_code": status_code,
+            "latency_ms": latency_ms,
+            "message": f"RSS 连接正常（{len(entries)} 篇近期文章 · 耗时 {latency_ms}ms）",
             "title": title,
             "description": html_to_plain_text(feed_info.get("subtitle") or feed_info.get("description") or "", 200),
             "resolved_url": safe_url,
             "site_url": site_url,
             "favicon_url": favicon,
             "entry_count": len(entries),
+            "suggestions": [],
+            "candidate_feeds": [],
         }
-    except Exception as exc:
+    except httpx.TimeoutException:
+        latency_ms = int((time.monotonic() - started) * 1000)
         return {
             "success": False,
-            "message": f"连接失败: {exc}",
+            "error_type": "timeout",
+            "latency_ms": latency_ms,
             "entry_count": 0,
+            "message": f"连接超时（超过 {min(settings.REQUEST_TIMEOUT, 20)} 秒未响应）",
+            "suggestions": [
+                "目标海外站点或 RSSHub 实例当前网络延迟较高，请检查网络/代理环境",
+                "若使用 rsshub:// 路由，可在 .env 中将 RSSHUB_BASE_URL 切换为更快的自建或镜像实例",
+                "也可调大该源的抓取周期，或暂时暂停抓取",
+            ],
+            "candidate_feeds": [],
         }
+    except Exception as exc:
+        latency_ms = int((time.monotonic() - started) * 1000)
+        return {
+            "success": False,
+            "error_type": "network",
+            "latency_ms": latency_ms,
+            "entry_count": 0,
+            "message": f"网络连接失败: {exc}",
+            "suggestions": [
+                "请检查域名拼写是否正确、HTTPS 证书是否有效，或网络是否能正常访问该站点",
+                "若确认该源已永久失效，可直接点击「删除此订阅源」清理",
+            ],
+            "candidate_feeds": [],
+        }
+
+
+async def test_rss_connection(url: str) -> Dict[str, Any]:
+    """Validate and preview an RSS/Atom/JSON feed URL with SSRF protection."""
+    return await diagnose_rss_url(url)
 
 
 async def discover_feeds(input_url: str) -> Dict[str, Any]:

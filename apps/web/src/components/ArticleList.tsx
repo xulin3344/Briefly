@@ -1,5 +1,6 @@
-import { formatRelativeTime, scoreTier, type Article } from '@briefly/domain';
+import { formatRelativeTime, scoreTier, type Article, type RSSSource } from '@briefly/domain';
 import {
+  AlertTriangle,
   CheckCheck,
   CheckCircle2,
   Clock,
@@ -10,8 +11,10 @@ import {
   PanelLeftOpen,
   RefreshCw,
   Search,
+  Settings2,
   Sparkles,
   Star,
+  Stethoscope,
   X,
 } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
@@ -24,6 +27,7 @@ interface ArticleListProps {
   sidebarCollapsed?: boolean;
   title: string;
   subtitle?: string;
+  activeSource?: RSSSource | null;
   articles: Article[];
   total: number;
   selectedId: number | null;
@@ -42,6 +46,7 @@ interface ArticleListProps {
   onToggleRead: (article: Article) => void;
   onRefreshFeeds: () => void;
   onMarkAllRead: () => void;
+  onEditSource?: (source: RSSSource, autoDiagnose?: boolean) => void;
   onExpandSidebar?: () => void;
   hasMore: boolean;
   onLoadMore: () => void;
@@ -53,6 +58,7 @@ export const ArticleList: React.FC<ArticleListProps> = ({
   sidebarCollapsed = false,
   title,
   subtitle,
+  activeSource = null,
   articles,
   total,
   selectedId,
@@ -71,6 +77,7 @@ export const ArticleList: React.FC<ArticleListProps> = ({
   onToggleRead,
   onRefreshFeeds,
   onMarkAllRead,
+  onEditSource,
   onExpandSidebar,
   hasMore,
   onLoadMore,
@@ -130,6 +137,21 @@ export const ArticleList: React.FC<ArticleListProps> = ({
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
+            {activeSource && onEditSource && (
+              <button
+                onClick={() => onEditSource(activeSource, false)}
+                title="编辑此订阅源设置、诊断连通性或删除"
+                className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg text-[11px] font-medium border transition-colors cursor-pointer hover:opacity-80"
+                style={{
+                  backgroundColor: activeSource.fetch_error_count > 0 ? 'rgba(185,28,28,0.1)' : 'var(--surface)',
+                  borderColor: activeSource.fetch_error_count > 0 ? 'var(--danger)' : 'var(--border)',
+                  color: activeSource.fetch_error_count > 0 ? 'var(--danger)' : 'var(--text-secondary)',
+                }}
+              >
+                <Settings2 className="w-3 h-3" />
+                <span>源设置</span>
+              </button>
+            )}
             <button
               onClick={onMarkAllRead}
               title="全部标为已读"
@@ -141,7 +163,7 @@ export const ArticleList: React.FC<ArticleListProps> = ({
             <button
               onClick={onRefreshFeeds}
               disabled={isFetchingFeed}
-              title="立即抓取最新 RSS + 重新聚类"
+              title={activeSource ? `立即抓取「${activeSource.name}」` : '立即抓取最新 RSS + 重新聚类'}
               className="p-1.5 rounded-lg border transition-colors cursor-pointer hover:opacity-80 disabled:opacity-50"
               style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)', color: 'var(--accent)' }}
             >
@@ -149,6 +171,57 @@ export const ArticleList: React.FC<ArticleListProps> = ({
             </button>
           </div>
         </div>
+
+        {/* Selected Source Health Warning / Paused Banner */}
+        {activeSource && (activeSource.fetch_error_count > 0 || !activeSource.enabled) && onEditSource && (
+          <div
+            className="p-2.5 rounded-xl border text-[11px] space-y-1.5"
+            style={{
+              backgroundColor: activeSource.fetch_error_count > 0 ? 'rgba(185,28,28,0.07)' : 'var(--accent-soft)',
+              borderColor: activeSource.fetch_error_count > 0 ? 'rgba(185,28,28,0.35)' : 'var(--accent)',
+            }}
+          >
+            <div className="flex items-start gap-1.5">
+              <AlertTriangle
+                className="w-3.5 h-3.5 shrink-0 mt-0.5"
+                style={{ color: activeSource.fetch_error_count > 0 ? 'var(--danger)' : 'var(--accent)' }}
+              />
+              <div className="min-w-0 flex-1">
+                <div
+                  className="font-bold"
+                  style={{ color: activeSource.fetch_error_count > 0 ? 'var(--danger)' : 'var(--accent)' }}
+                >
+                  {activeSource.fetch_error_count > 0
+                    ? `此订阅源抓取异常（失败 ${activeSource.fetch_error_count} 次）`
+                    : '此订阅源当前处于已暂停状态'}
+                </div>
+                {activeSource.last_error && (
+                  <p className="truncate mt-0.5" style={{ color: 'var(--text-secondary)' }}>
+                    {activeSource.last_error}
+                  </p>
+                )}
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                onClick={() => onEditSource(activeSource, true)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer"
+                style={{ backgroundColor: 'var(--teal)', color: '#fff' }}
+              >
+                <Stethoscope className="w-3 h-3" />
+                <span>诊断与修改</span>
+              </button>
+              <button
+                onClick={onRefreshFeeds}
+                disabled={isFetchingFeed}
+                className="px-2.5 py-1 rounded-lg text-[11px] border cursor-pointer"
+                style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+              >
+                重试抓取
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Search + Sort + Density Row */}
         <div className="flex items-center gap-1.5">
@@ -264,11 +337,32 @@ export const ArticleList: React.FC<ArticleListProps> = ({
             </div>
           ))
         ) : articles.length === 0 ? (
-          <div className="py-16 px-6 text-center">
-            <p className="font-editorial text-base font-semibold mb-1.5">当前筛选下没有文章</p>
+          <div className="py-16 px-6 text-center space-y-3">
+            <p className="font-editorial text-base font-semibold">当前筛选下没有文章</p>
             <p className="text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-              可以切换上方筛选标签、点击刷新抓取，或前往左侧「发现源广场」订阅更多权威信息源。
+              {activeSource
+                ? '该订阅源暂未拉取到文章，你可以立即触发抓取，或打开「源设置」诊断地址是否有效。'
+                : '可以切换上方筛选标签、点击刷新抓取，或前往左侧「发现源广场」订阅更多权威信息源。'}
             </p>
+            {activeSource && onEditSource && (
+              <div className="flex items-center justify-center gap-2 pt-1">
+                <button
+                  onClick={onRefreshFeeds}
+                  disabled={isFetchingFeed}
+                  className="px-3 py-1.5 rounded-xl text-xs font-semibold cursor-pointer"
+                  style={{ backgroundColor: 'var(--accent)', color: '#fff' }}
+                >
+                  立即抓取此源
+                </button>
+                <button
+                  onClick={() => onEditSource(activeSource, true)}
+                  className="px-3 py-1.5 rounded-xl text-xs font-medium border cursor-pointer"
+                  style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)', color: 'var(--teal)' }}
+                >
+                  诊断 / 修改源地址
+                </button>
+              </div>
+            )}
           </div>
         ) : (
           <>

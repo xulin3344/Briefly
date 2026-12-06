@@ -1,5 +1,5 @@
 import type { ThemeMode } from '@briefly/design-tokens';
-import type { Article, DailyBriefing } from '@briefly/domain';
+import type { Article, DailyBriefing, RSSSource } from '@briefly/domain';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Headphones, PanelLeftOpen, X } from 'lucide-react';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -10,6 +10,7 @@ import { CommandPalette } from './components/CommandPalette';
 import { ControlCenter } from './components/ControlCenter';
 import { CopilotDrawer } from './components/CopilotDrawer';
 import { DirectoryView } from './components/DirectoryView';
+import { EditSourceModal } from './components/EditSourceModal';
 import { HighlightsView } from './components/HighlightsView';
 import { AddFeedModal, ClipUrlModal } from './components/QuickModals';
 import { ReaderPane } from './components/ReaderPane';
@@ -79,6 +80,10 @@ export default function App() {
   const [cmdOpen, setCmdOpen] = useState(false);
   const [addFeedOpen, setAddFeedOpen] = useState(false);
   const [clipperOpen, setClipperOpen] = useState(false);
+  const [editingSourceState, setEditingSourceState] = useState<{
+    source: RSSSource;
+    autoDiagnose?: boolean;
+  } | null>(null);
   const [bilingualTrigger, setBilingualTrigger] = useState(0);
 
   // Persistent Commute Podcast Audio Bar
@@ -289,19 +294,40 @@ export default function App() {
     [queryClient, notify],
   );
 
+  const activeSource = useMemo(
+    () => (selectedSourceId ? sources.find((s) => s.id === selectedSourceId) ?? null : null),
+    [selectedSourceId, sources],
+  );
+
+  const allFolders = useMemo(
+    () => Array.from(new Set(sources.map((s) => s.folder || '默认订阅'))),
+    [sources],
+  );
+
+  const handleOpenEditSource = useCallback((source: RSSSource, autoDiagnose = false) => {
+    setEditingSourceState({ source, autoDiagnose });
+  }, []);
+
   const handleRefreshFeeds = useCallback(async () => {
     setIsFetchingFeed(true);
     try {
-      const res = await brieflyApi.triggerFetch(false);
-      refreshAll();
-      const added = Number((res as { new_articles?: number }).new_articles ?? 0);
-      notify(added > 0 ? `抓取完成，新增 ${added} 篇文章并已完成聚类` : '抓取完成，当前已是最新状态', 'success');
+      if (activeSource) {
+        const res = await brieflyApi.fetchSource(activeSource.id);
+        refreshAll();
+        notify(res.message || `「${activeSource.name}」抓取完成`, 'success');
+      } else {
+        const res = await brieflyApi.triggerFetch(false);
+        refreshAll();
+        const added = Number((res as { new_articles?: number }).new_articles ?? 0);
+        notify(added > 0 ? `抓取完成，新增 ${added} 篇文章并已完成聚类` : '抓取完成，当前已是最新状态', 'success');
+      }
     } catch (err) {
+      refreshAll();
       notify((err as Error).message || '抓取失败', 'error');
     } finally {
       setIsFetchingFeed(false);
     }
-  }, [refreshAll, notify]);
+  }, [activeSource, refreshAll, notify]);
 
   const handleMarkAllRead = useCallback(async () => {
     try {
@@ -340,6 +366,7 @@ export default function App() {
         setCmdOpen(false);
         setAddFeedOpen(false);
         setClipperOpen(false);
+        setEditingSourceState(null);
         if (zenMode) setZenMode(false);
         return;
       }
@@ -461,6 +488,12 @@ export default function App() {
                 setCopilotMode('library');
                 setCopilotOpen(true);
               }}
+              onEditSource={handleOpenEditSource}
+              onManageSources={() => {
+                setActiveView('control');
+                setSelectedSourceId(null);
+                setSelectedFolder(null);
+              }}
             />
             <ResizeHandle
               title="拖动调整侧边栏宽度，双击恢复默认"
@@ -486,6 +519,7 @@ export default function App() {
                       ? `AI 评分 + 时效智能排序 · 共 ${totalArticles} 篇`
                       : `共 ${totalArticles} 篇`
                   }
+                  activeSource={activeSource}
                   articles={articles}
                   total={totalArticles}
                   selectedId={selectedArticleId}
@@ -507,6 +541,7 @@ export default function App() {
                   onToggleRead={handleToggleRead}
                   onRefreshFeeds={handleRefreshFeeds}
                   onMarkAllRead={handleMarkAllRead}
+                  onEditSource={handleOpenEditSource}
                   onExpandSidebar={() => setSidebarCollapsed(false)}
                   hasMore={articles.length < totalArticles}
                   onLoadMore={() => setPageSize((n) => n + 25)}
@@ -600,6 +635,7 @@ export default function App() {
             sources={sources}
             onRefreshAll={refreshAll}
             onOpenAddFeed={() => setAddFeedOpen(true)}
+            onEditSource={handleOpenEditSource}
             onNotify={notify}
           />
         )}
@@ -703,6 +739,23 @@ export default function App() {
         open={addFeedOpen}
         onClose={() => setAddFeedOpen(false)}
         onAdded={refreshAll}
+        onNotify={notify}
+      />
+
+      <EditSourceModal
+        source={
+          editingSourceState
+            ? sources.find((s) => s.id === editingSourceState.source.id) ?? editingSourceState.source
+            : null
+        }
+        allFolders={allFolders}
+        autoDiagnose={editingSourceState?.autoDiagnose}
+        onClose={() => setEditingSourceState(null)}
+        onUpdated={refreshAll}
+        onDeleted={(deletedId) => {
+          if (selectedSourceId === deletedId) setSelectedSourceId(null);
+          refreshAll();
+        }}
         onNotify={notify}
       />
 

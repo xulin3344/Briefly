@@ -71,6 +71,7 @@ class ArticleResponse(BaseModel):
     ai_tags: List[str] = []
     ai_score: Optional[float] = None
     bilingual_blocks: Optional[List[dict]] = None
+    bilingual_meta: Optional[dict] = None
     is_read: bool = False
     is_favorite: bool = False
     fetched_at: Optional[str] = None
