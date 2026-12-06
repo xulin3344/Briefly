@@ -1,5 +1,6 @@
 import type { Article } from '@briefly/domain';
 import {
+  Compass,
   Headphones,
   Layers,
   Link2,
@@ -15,7 +16,7 @@ interface CommandPaletteProps {
   open: boolean;
   onClose: () => void;
   onOpenArticle: (article: Article) => void;
-  onAction: (action: 'fetch' | 'clusters' | 'briefing' | 'ask' | 'add_feed' | 'clip') => void;
+  onAction: (action: 'fetch' | 'clusters' | 'briefing' | 'directory' | 'ask' | 'add_feed' | 'clip') => void;
 }
 
 export const CommandPalette: React.FC<CommandPaletteProps> = ({
@@ -51,8 +52,9 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   if (!open) return null;
 
   const actions = [
+    { id: 'directory' as const, label: '打开 RSS 发现源广场（权威目录 + 智能推荐 + 一键订阅包）', icon: <Compass className="w-4 h-4" /> },
     { id: 'ask' as const, label: '打开 Ask Your Feed（全库 AI 问答）', icon: <Sparkles className="w-4 h-4" /> },
-    { id: 'add_feed' as const, label: '添加 RSS 源 / 站点自动发现 / RSSHub', icon: <Plus className="w-4 h-4" /> },
+    { id: 'add_feed' as const, label: '手动添加 RSS 源 / 站点自动发现 / RSSHub', icon: <Plus className="w-4 h-4" /> },
     { id: 'clip' as const, label: '网页剪藏（粘贴任意文章链接抽取全文）', icon: <Link2 className="w-4 h-4" /> },
     { id: 'fetch' as const, label: '立即抓取全部订阅源并聚类', icon: <RefreshCw className="w-4 h-4" /> },
     { id: 'clusters' as const, label: '查看跨源热点事件聚簇', icon: <Layers className="w-4 h-4" /> },

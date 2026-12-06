@@ -19,6 +19,7 @@ from app.routes import (
     sources_router,
     system_router,
     v2_auth_router,
+    v2_directory_router,
     v2_intelligence_router,
     v2_mcp_router,
     v2_media_router,
@@ -95,6 +96,7 @@ def create_app() -> FastAPI:
     app.include_router(system_router)
     app.include_router(webhook_router)
     app.include_router(v2_auth_router)
+    app.include_router(v2_directory_router)
     app.include_router(v2_intelligence_router)
     app.include_router(v2_media_router)
     app.include_router(v2_mcp_router)

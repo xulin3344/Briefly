@@ -1,17 +1,19 @@
 import type { ThemeMode } from '@briefly/design-tokens';
 import type { Article, DailyBriefing } from '@briefly/domain';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Headphones, X } from 'lucide-react';
+import { Headphones, PanelLeftOpen, X } from 'lucide-react';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArticleList } from './components/ArticleList';
+import { ArticleList, type QuickSubFilter } from './components/ArticleList';
 import { BriefingView } from './components/BriefingView';
 import { ClustersView } from './components/ClustersView';
 import { CommandPalette } from './components/CommandPalette';
 import { ControlCenter } from './components/ControlCenter';
 import { CopilotDrawer } from './components/CopilotDrawer';
+import { DirectoryView } from './components/DirectoryView';
 import { HighlightsView } from './components/HighlightsView';
 import { AddFeedModal, ClipUrlModal } from './components/QuickModals';
 import { ReaderPane } from './components/ReaderPane';
+import { ResizeHandle } from './components/ResizeHandle';
 import { Sidebar, type NavView } from './components/Sidebar';
 import { brieflyApi } from './lib/client';
 
@@ -21,8 +23,25 @@ interface ToastItem {
   type: 'success' | 'error' | 'info';
 }
 
+interface PaneWidths {
+  sidebar: number;
+  list: number;
+  copilot: number;
+}
+
+const DEFAULT_WIDTHS: PaneWidths = {
+  sidebar: 248,
+  list: 390,
+  copilot: 380,
+};
+
+function clamp(val: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, val));
+}
+
 export default function App() {
   const queryClient = useQueryClient();
+
   const [theme, setTheme] = useState<ThemeMode>(() => {
     try {
       return (localStorage.getItem('briefly_theme') as ThemeMode) || 'paper';
@@ -31,12 +50,26 @@ export default function App() {
     }
   });
 
+  // Draggable, persisted pane widths + responsive viewport detection
+  const [paneWidths, setPaneWidths] = useState<PaneWidths>(() => {
+    try {
+      const saved = localStorage.getItem('briefly_pane_widths');
+      return saved ? { ...DEFAULT_WIDTHS, ...JSON.parse(saved) } : DEFAULT_WIDTHS;
+    } catch {
+      return DEFAULT_WIDTHS;
+    }
+  });
+  const [viewportWidth, setViewportWidth] = useState<number>(() => window.innerWidth);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [zenMode, setZenMode] = useState(false);
+
   const [activeView, setActiveView] = useState<NavView>('today');
   const [selectedSourceId, setSelectedSourceId] = useState<number | null>(null);
   const [selectedFolder, setSelectedFolder] = useState<string | null>(null);
   const [selectedArticleId, setSelectedArticleId] = useState<number | null>(null);
   const [density, setDensity] = useState<'magazine' | 'compact'>('magazine');
   const [sort, setSort] = useState<'latest' | 'score'>('latest');
+  const [subFilter, setSubFilter] = useState<QuickSubFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [pageSize, setPageSize] = useState(30);
   const [isFetchingFeed, setIsFetchingFeed] = useState(false);
@@ -60,7 +93,7 @@ export default function App() {
     setToasts((prev) => [...prev, { id, message, type }]);
     setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 3400);
+    }, 3600);
   }, []);
 
   useEffect(() => {
@@ -73,10 +106,40 @@ export default function App() {
   }, [theme]);
 
   useEffect(() => {
+    try {
+      localStorage.setItem('briefly_pane_widths', JSON.stringify(paneWidths));
+    } catch {
+      // ignore
+    }
+  }, [paneWidths]);
+
+  useEffect(() => {
+    const onResize = () => setViewportWidth(window.innerWidth);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  useEffect(() => {
     if (audioRef.current) {
       audioRef.current.playbackRate = playbackRate;
     }
   }, [playbackRate, playingBriefing?.id]);
+
+  // Responsive layout bounds: guarantee ReaderPane always gets comfortable room
+  const isCompactViewport = viewportWidth < 980;
+  const effectiveSidebarWidth = useMemo(
+    () => clamp(paneWidths.sidebar, 196, Math.min(340, Math.floor(viewportWidth * 0.28))),
+    [paneWidths.sidebar, viewportWidth],
+  );
+  const effectiveListWidth = useMemo(() => {
+    const reserved = (sidebarCollapsed ? 0 : effectiveSidebarWidth) + (copilotOpen ? 320 : 0) + 380;
+    const maxAllowed = Math.max(290, Math.min(620, viewportWidth - reserved));
+    return clamp(paneWidths.list, 280, maxAllowed);
+  }, [paneWidths.list, viewportWidth, sidebarCollapsed, effectiveSidebarWidth, copilotOpen]);
+  const effectiveCopilotWidth = useMemo(
+    () => clamp(paneWidths.copilot, 320, Math.min(560, Math.floor(viewportWidth * 0.42))),
+    [paneWidths.copilot, viewportWidth],
+  );
 
   // Core Queries
   const { data: stats } = useQuery({
@@ -89,22 +152,32 @@ export default function App() {
     queryFn: () => brieflyApi.getSources(),
   });
 
+  const { data: directoryMeta } = useQuery({
+    queryKey: ['directory-meta'],
+    queryFn: () => brieflyApi.getDirectory({ limit: 1 }),
+    staleTime: 120_000,
+  });
+
   const isStreamView = ['today', 'unread', 'all', 'radar', 'favorites'].includes(activeView);
 
   const articleQueryParams = useMemo(() => {
     const effectiveSort = activeView === 'today' ? 'score' : sort;
+    const isReadFilter =
+      activeView === 'unread' || subFilter === 'unread' ? false : undefined;
     return {
       page: 1,
       page_size: pageSize,
       source_id: selectedSourceId ?? undefined,
       folder: selectedFolder ?? undefined,
-      is_read: activeView === 'unread' ? false : undefined,
+      is_read: isReadFilter,
       filtered: activeView === 'radar' ? true : undefined,
       is_favorite: activeView === 'favorites' ? true : undefined,
+      has_summary: subFilter === 'summarized' ? true : undefined,
+      min_score: subFilter === 'high_score' ? 7.5 : undefined,
       keyword: searchQuery.trim() || undefined,
       sort: effectiveSort,
     };
-  }, [activeView, selectedSourceId, selectedFolder, searchQuery, sort, pageSize]);
+  }, [activeView, selectedSourceId, selectedFolder, searchQuery, sort, subFilter, pageSize]);
 
   const { data: articleListData, isLoading: isLoadingArticles } = useQuery({
     queryKey: ['articles', articleQueryParams],
@@ -148,6 +221,13 @@ export default function App() {
   const activeArticle: Article | null =
     selectedArticleDetail ?? articles.find((a) => a.id === selectedArticleId) ?? null;
 
+  const activeIndex = useMemo(
+    () => articles.findIndex((a) => a.id === selectedArticleId),
+    [articles, selectedArticleId],
+  );
+  const prevArticle = activeIndex > 0 ? articles[activeIndex - 1] : null;
+  const nextArticle = activeIndex >= 0 && activeIndex < articles.length - 1 ? articles[activeIndex + 1] : null;
+
   const refreshAll = useCallback(() => {
     queryClient.invalidateQueries({ queryKey: ['articles'] });
     queryClient.invalidateQueries({ queryKey: ['stats'] });
@@ -155,6 +235,7 @@ export default function App() {
     queryClient.invalidateQueries({ queryKey: ['clusters'] });
     queryClient.invalidateQueries({ queryKey: ['briefings'] });
     queryClient.invalidateQueries({ queryKey: ['highlights'] });
+    queryClient.invalidateQueries({ queryKey: ['directory-meta'] });
   }, [queryClient]);
 
   const handleSelectArticle = useCallback(
@@ -247,7 +328,7 @@ export default function App() {
     [isStreamView],
   );
 
-  // Power-User Keyboard Triage Shortcuts (J/K/S/M/T/A/Cmd+K)
+  // Power-User Keyboard Triage Shortcuts (J/K/S/M/T/A/F/[/Cmd+K)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
@@ -259,6 +340,7 @@ export default function App() {
         setCmdOpen(false);
         setAddFeedOpen(false);
         setClipperOpen(false);
+        if (zenMode) setZenMode(false);
         return;
       }
 
@@ -279,6 +361,10 @@ export default function App() {
         handleToggleRead(activeArticle);
       } else if (e.key === 't' && activeArticle) {
         setBilingualTrigger((n) => n + 1);
+      } else if (e.key === 'f' && activeArticle) {
+        setZenMode((v) => !v);
+      } else if (e.key === '[') {
+        setSidebarCollapsed((v) => !v);
       } else if (e.key === 'a') {
         setCopilotOpen((v) => !v);
         if (!activeArticle) setCopilotMode('library');
@@ -286,7 +372,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [articles, selectedArticleId, activeArticle, handleSelectArticle, handleToggleFavorite, handleToggleRead]);
+  }, [articles, selectedArticleId, activeArticle, zenMode, handleSelectArticle, handleToggleFavorite, handleToggleRead]);
 
   const viewTitle = useMemo(() => {
     if (selectedSourceId) {
@@ -302,108 +388,184 @@ export default function App() {
       clusters: '热点聚簇',
       briefing: '晨报播客',
       highlights: '划线批注',
+      directory: '发现源广场',
       control: '控制中心',
     };
     return map[activeView];
   }, [activeView, selectedSourceId, selectedFolder, sources]);
 
+  const showSidebar = !zenMode && !sidebarCollapsed;
+  const showListPane = isStreamView && !zenMode && (!isCompactViewport || selectedArticleId === null);
+  const showReaderPane = isStreamView && (!isCompactViewport || selectedArticleId !== null);
+
   return (
-    <div className="h-screen w-screen flex flex-col overflow-hidden" style={{ backgroundColor: 'var(--bg)', color: 'var(--text)' }}>
-      {/* Main 3-Pane Workspace */}
-      <div className="flex-1 flex min-h-0 overflow-hidden">
-        <Sidebar
-          activeView={activeView}
-          selectedSourceId={selectedSourceId}
-          selectedFolder={selectedFolder}
-          sources={sources}
-          stats={stats}
-          theme={theme}
-          onSelectView={(v) => {
-            setActiveView(v);
-            setSelectedSourceId(null);
-            setSelectedFolder(null);
-          }}
-          onSelectSource={(sid) => {
-            setActiveView('all');
-            setSelectedSourceId(sid);
-            setSelectedFolder(null);
-          }}
-          onSelectFolder={(folder) => {
-            setActiveView('all');
-            setSelectedFolder(folder);
-            setSelectedSourceId(null);
-          }}
-          onCycleTheme={() =>
-            setTheme((t) => (t === 'paper' ? 'sepia' : t === 'sepia' ? 'ink' : 'paper'))
-          }
-          onOpenAddFeed={() => setAddFeedOpen(true)}
-          onOpenClipper={() => setClipperOpen(true)}
-          onOpenCommandPalette={() => setCmdOpen(true)}
-          onOpenGlobalAsk={() => {
-            setCopilotMode('library');
-            setCopilotOpen(true);
-          }}
-        />
+    <div
+      className="h-screen w-screen flex flex-col overflow-hidden"
+      style={{ backgroundColor: 'var(--bg)', color: 'var(--text)' }}
+    >
+      {/* Main Resizable Workspace */}
+      <div className="flex-1 flex min-h-0 overflow-hidden relative">
+        {/* Collapsed Sidebar Floating Reopen Button (when not in stream view or in Zen) */}
+        {!showSidebar && (!isStreamView || zenMode) && (
+          <button
+            onClick={() => {
+              setZenMode(false);
+              setSidebarCollapsed(false);
+            }}
+            title="展开导航侧栏 (快捷键 [)"
+            className="fixed left-3 top-3 z-30 p-2 rounded-xl border shadow-md cursor-pointer"
+            style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border-strong)', color: 'var(--text)' }}
+          >
+            <PanelLeftOpen className="w-4 h-4" />
+          </button>
+        )}
+
+        {showSidebar && (
+          <>
+            <Sidebar
+              width={effectiveSidebarWidth}
+              activeView={activeView}
+              selectedSourceId={selectedSourceId}
+              selectedFolder={selectedFolder}
+              sources={sources}
+              stats={stats}
+              directoryCount={directoryMeta?.total_catalog}
+              theme={theme}
+              onSelectView={(v) => {
+                setActiveView(v);
+                setSelectedSourceId(null);
+                setSelectedFolder(null);
+                setSubFilter('all');
+                if (isCompactViewport) setSelectedArticleId(null);
+              }}
+              onSelectSource={(sid) => {
+                setActiveView('all');
+                setSelectedSourceId(sid);
+                setSelectedFolder(null);
+                if (isCompactViewport) setSelectedArticleId(null);
+              }}
+              onSelectFolder={(folder) => {
+                setActiveView('all');
+                setSelectedFolder(folder);
+                setSelectedSourceId(null);
+                if (isCompactViewport) setSelectedArticleId(null);
+              }}
+              onCycleTheme={() =>
+                setTheme((t) => (t === 'paper' ? 'sepia' : t === 'sepia' ? 'ink' : 'paper'))
+              }
+              onCollapse={() => setSidebarCollapsed(true)}
+              onOpenAddFeed={() => setAddFeedOpen(true)}
+              onOpenClipper={() => setClipperOpen(true)}
+              onOpenCommandPalette={() => setCmdOpen(true)}
+              onOpenGlobalAsk={() => {
+                setCopilotMode('library');
+                setCopilotOpen(true);
+              }}
+            />
+            <ResizeHandle
+              title="拖动调整侧边栏宽度，双击恢复默认"
+              onDragDelta={(dx) =>
+                setPaneWidths((p) => ({ ...p, sidebar: clamp(p.sidebar + dx, 196, 340) }))
+              }
+              onReset={() => setPaneWidths((p) => ({ ...p, sidebar: DEFAULT_WIDTHS.sidebar }))}
+            />
+          </>
+        )}
 
         {isStreamView ? (
           <>
-            <ArticleList
-              title={viewTitle}
-              subtitle={
-                activeView === 'today'
-                  ? `按 AI 价值评分 + 时效智能排序 · 共 ${totalArticles} 篇`
-                  : `共 ${totalArticles} 篇`
-              }
-              articles={articles}
-              total={totalArticles}
-              selectedId={selectedArticleId}
-              isLoading={isLoadingArticles}
-              isFetchingFeed={isFetchingFeed}
-              density={density}
-              sort={activeView === 'today' ? 'score' : sort}
-              searchQuery={searchQuery}
-              onSearchChange={setSearchQuery}
-              onDensityChange={setDensity}
-              onSortChange={(s) => {
-                if (activeView === 'today') setActiveView('all');
-                setSort(s);
-              }}
-              onSelectArticle={handleSelectArticle}
-              onToggleFavorite={handleToggleFavorite}
-              onRefreshFeeds={handleRefreshFeeds}
-              onMarkAllRead={handleMarkAllRead}
-              hasMore={articles.length < totalArticles}
-              onLoadMore={() => setPageSize((n) => n + 25)}
-            />
+            {showListPane && (
+              <>
+                <ArticleList
+                  width={effectiveListWidth}
+                  fullWidth={isCompactViewport}
+                  sidebarCollapsed={!showSidebar}
+                  title={viewTitle}
+                  subtitle={
+                    activeView === 'today'
+                      ? `AI 评分 + 时效智能排序 · 共 ${totalArticles} 篇`
+                      : `共 ${totalArticles} 篇`
+                  }
+                  articles={articles}
+                  total={totalArticles}
+                  selectedId={selectedArticleId}
+                  isLoading={isLoadingArticles}
+                  isFetchingFeed={isFetchingFeed}
+                  density={density}
+                  sort={activeView === 'today' ? 'score' : sort}
+                  subFilter={subFilter}
+                  searchQuery={searchQuery}
+                  onSearchChange={setSearchQuery}
+                  onSubFilterChange={setSubFilter}
+                  onDensityChange={setDensity}
+                  onSortChange={(s) => {
+                    if (activeView === 'today') setActiveView('all');
+                    setSort(s);
+                  }}
+                  onSelectArticle={handleSelectArticle}
+                  onToggleFavorite={handleToggleFavorite}
+                  onToggleRead={handleToggleRead}
+                  onRefreshFeeds={handleRefreshFeeds}
+                  onMarkAllRead={handleMarkAllRead}
+                  onExpandSidebar={() => setSidebarCollapsed(false)}
+                  hasMore={articles.length < totalArticles}
+                  onLoadMore={() => setPageSize((n) => n + 25)}
+                />
+                {!isCompactViewport && (
+                  <ResizeHandle
+                    title="拖动调整文章列表与正文区比例，双击恢复默认"
+                    onDragDelta={(dx) =>
+                      setPaneWidths((p) => ({ ...p, list: clamp(p.list + dx, 280, 620) }))
+                    }
+                    onReset={() => setPaneWidths((p) => ({ ...p, list: DEFAULT_WIDTHS.list }))}
+                  />
+                )}
+              </>
+            )}
 
-            <ReaderPane
-              article={activeArticle}
-              highlights={articleHighlightsData?.highlights ?? []}
-              isLoadingDetail={isLoadingDetail}
-              onToggleFavorite={handleToggleFavorite}
-              onToggleRead={handleToggleRead}
-              onArticleUpdated={(updated) => {
-                queryClient.setQueryData(['article', updated.id], updated);
-                queryClient.invalidateQueries({ queryKey: ['articles'] });
-              }}
-              onHighlightCreated={() => {
-                queryClient.invalidateQueries({ queryKey: ['highlights'] });
-                queryClient.invalidateQueries({ queryKey: ['stats'] });
-              }}
-              onDeleteHighlight={async (hid) => {
-                await brieflyApi.deleteHighlight(hid);
-                queryClient.invalidateQueries({ queryKey: ['highlights'] });
-                queryClient.invalidateQueries({ queryKey: ['stats'] });
-                notify('已删除批注', 'info');
-              }}
-              onOpenCopilot={() => {
-                setCopilotMode('article');
-                setCopilotOpen(true);
-              }}
-              onNotify={notify}
-              bilingualTriggerCount={bilingualTrigger}
-            />
+            {showReaderPane && (
+              <ReaderPane
+                article={activeArticle}
+                prevArticle={prevArticle}
+                nextArticle={nextArticle}
+                highlights={articleHighlightsData?.highlights ?? []}
+                isLoadingDetail={isLoadingDetail}
+                zenMode={zenMode}
+                isCompactViewport={isCompactViewport}
+                onBackToList={() => setSelectedArticleId(null)}
+                onToggleZen={() => setZenMode((v) => !v)}
+                onNavigateArticle={handleSelectArticle}
+                onToggleFavorite={handleToggleFavorite}
+                onToggleRead={handleToggleRead}
+                onArticleUpdated={(updated) => {
+                  queryClient.setQueryData(['article', updated.id], updated);
+                  queryClient.invalidateQueries({ queryKey: ['articles'] });
+                }}
+                onHighlightCreated={() => {
+                  queryClient.invalidateQueries({ queryKey: ['highlights'] });
+                  queryClient.invalidateQueries({ queryKey: ['stats'] });
+                }}
+                onDeleteHighlight={async (hid) => {
+                  await brieflyApi.deleteHighlight(hid);
+                  queryClient.invalidateQueries({ queryKey: ['highlights'] });
+                  queryClient.invalidateQueries({ queryKey: ['stats'] });
+                  notify('已删除批注', 'info');
+                }}
+                onOpenCopilot={() => {
+                  setCopilotMode('article');
+                  setCopilotOpen(true);
+                }}
+                onNotify={notify}
+                bilingualTriggerCount={bilingualTrigger}
+              />
+            )}
           </>
+        ) : activeView === 'directory' ? (
+          <DirectoryView
+            onSubscribed={refreshAll}
+            onOpenAddCustomFeed={() => setAddFeedOpen(true)}
+            onNotify={notify}
+          />
         ) : activeView === 'clusters' ? (
           <ClustersView
             clusters={clustersData?.clusters ?? []}
@@ -442,14 +604,26 @@ export default function App() {
           />
         )}
 
-        <CopilotDrawer
-          open={copilotOpen}
-          mode={copilotMode}
-          article={activeArticle}
-          onModeChange={setCopilotMode}
-          onClose={() => setCopilotOpen(false)}
-          onOpenArticleById={handleOpenArticleById}
-        />
+        {copilotOpen && (
+          <>
+            <ResizeHandle
+              title="拖动调整 AI 副驾驶宽度，双击恢复默认"
+              onDragDelta={(dx) =>
+                setPaneWidths((p) => ({ ...p, copilot: clamp(p.copilot - dx, 320, 560) }))
+              }
+              onReset={() => setPaneWidths((p) => ({ ...p, copilot: DEFAULT_WIDTHS.copilot }))}
+            />
+            <CopilotDrawer
+              width={effectiveCopilotWidth}
+              open={copilotOpen}
+              mode={copilotMode}
+              article={activeArticle}
+              onModeChange={setCopilotMode}
+              onClose={() => setCopilotOpen(false)}
+              onOpenArticleById={handleOpenArticleById}
+            />
+          </>
+        )}
       </div>
 
       {/* Persistent Commute Podcast Audio Bar */}
@@ -514,6 +688,7 @@ export default function App() {
         }}
         onAction={(action) => {
           if (action === 'fetch') handleRefreshFeeds();
+          else if (action === 'directory') setActiveView('directory');
           else if (action === 'clusters') setActiveView('clusters');
           else if (action === 'briefing') setActiveView('briefing');
           else if (action === 'ask') {

@@ -1,18 +1,27 @@
 import { formatRelativeTime, scoreTier, type Article } from '@briefly/domain';
 import {
   CheckCheck,
+  CheckCircle2,
   Clock,
+  ExternalLink,
   Layers,
   LayoutGrid,
   List,
+  PanelLeftOpen,
   RefreshCw,
   Search,
   Sparkles,
   Star,
+  X,
 } from 'lucide-react';
-import React from 'react';
+import React, { useEffect, useState } from 'react';
+
+export type QuickSubFilter = 'all' | 'unread' | 'summarized' | 'high_score';
 
 interface ArticleListProps {
+  width: number;
+  fullWidth?: boolean;
+  sidebarCollapsed?: boolean;
   title: string;
   subtitle?: string;
   articles: Article[];
@@ -22,19 +31,26 @@ interface ArticleListProps {
   isFetchingFeed: boolean;
   density: 'magazine' | 'compact';
   sort: 'latest' | 'score';
+  subFilter: QuickSubFilter;
   searchQuery: string;
   onSearchChange: (q: string) => void;
+  onSubFilterChange: (f: QuickSubFilter) => void;
   onDensityChange: (d: 'magazine' | 'compact') => void;
   onSortChange: (s: 'latest' | 'score') => void;
   onSelectArticle: (article: Article) => void;
   onToggleFavorite: (article: Article) => void;
+  onToggleRead: (article: Article) => void;
   onRefreshFeeds: () => void;
   onMarkAllRead: () => void;
+  onExpandSidebar?: () => void;
   hasMore: boolean;
   onLoadMore: () => void;
 }
 
 export const ArticleList: React.FC<ArticleListProps> = ({
+  width,
+  fullWidth = false,
+  sidebarCollapsed = false,
   title,
   subtitle,
   articles,
@@ -44,36 +60,80 @@ export const ArticleList: React.FC<ArticleListProps> = ({
   isFetchingFeed,
   density,
   sort,
+  subFilter,
   searchQuery,
   onSearchChange,
+  onSubFilterChange,
   onDensityChange,
   onSortChange,
   onSelectArticle,
   onToggleFavorite,
+  onToggleRead,
   onRefreshFeeds,
   onMarkAllRead,
+  onExpandSidebar,
   hasMore,
   onLoadMore,
 }) => {
+  const [localInput, setLocalInput] = useState(searchQuery);
+
+  useEffect(() => {
+    setLocalInput(searchQuery);
+  }, [searchQuery]);
+
+  // 250ms debounced search to avoid spamming backend on every keystroke
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      if (localInput !== searchQuery) {
+        onSearchChange(localInput);
+      }
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [localInput, searchQuery, onSearchChange]);
+
+  const subFilters: Array<{ id: QuickSubFilter; label: string }> = [
+    { id: 'all', label: '全部' },
+    { id: 'unread', label: '仅未读' },
+    { id: 'summarized', label: '已摘要' },
+    { id: 'high_score', label: 'AI 7.5+' },
+  ];
+
   return (
     <section
-      className="w-[390px] xl:w-[430px] shrink-0 h-full flex flex-col border-r"
-      style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--border)' }}
+      style={{
+        width: fullWidth ? '100%' : `${width}px`,
+        backgroundColor: 'var(--bg)',
+        borderColor: 'var(--border)',
+      }}
+      className="shrink-0 h-full flex flex-col border-r overflow-hidden"
     >
       {/* Header Bar */}
-      <div className="px-4 pt-4 pb-3 border-b space-y-2.5" style={{ borderColor: 'var(--border)' }}>
+      <div className="px-3.5 pt-3.5 pb-2.5 border-b space-y-2" style={{ borderColor: 'var(--border)' }}>
         <div className="flex items-center justify-between gap-2">
-          <div className="min-w-0">
-            <h2 className="font-editorial text-lg font-bold truncate">{title}</h2>
-            <p className="text-[11px] truncate" style={{ color: 'var(--text-muted)' }}>
-              {subtitle || `共 ${total} 篇`}
-            </p>
+          <div className="flex items-center gap-2 min-w-0">
+            {sidebarCollapsed && onExpandSidebar && (
+              <button
+                onClick={onExpandSidebar}
+                title="展开侧边栏 (快捷键 [)"
+                className="p-1.5 rounded-lg border cursor-pointer shrink-0"
+                style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+              >
+                <PanelLeftOpen className="w-3.5 h-3.5" />
+              </button>
+            )}
+            <div className="min-w-0">
+              <h2 className="font-editorial text-[17px] font-bold truncate leading-tight">{title}</h2>
+              <p className="text-[11px] truncate" style={{ color: 'var(--text-muted)' }}>
+                {subtitle || `共 ${total} 篇`}
+              </p>
+            </div>
           </div>
+
           <div className="flex items-center gap-1 shrink-0">
             <button
               onClick={onMarkAllRead}
               title="全部标为已读"
-              className="p-2 rounded-lg border transition-colors cursor-pointer hover:opacity-80"
+              className="p-1.5 rounded-lg border transition-colors cursor-pointer hover:opacity-80"
               style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
             >
               <CheckCheck className="w-3.5 h-3.5" />
@@ -82,7 +142,7 @@ export const ArticleList: React.FC<ArticleListProps> = ({
               onClick={onRefreshFeeds}
               disabled={isFetchingFeed}
               title="立即抓取最新 RSS + 重新聚类"
-              className="p-2 rounded-lg border transition-colors cursor-pointer hover:opacity-80 disabled:opacity-50"
+              className="p-1.5 rounded-lg border transition-colors cursor-pointer hover:opacity-80 disabled:opacity-50"
               style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)', color: 'var(--accent)' }}
             >
               <RefreshCw className={`w-3.5 h-3.5 ${isFetchingFeed ? 'animate-spin' : ''}`} />
@@ -90,31 +150,44 @@ export const ArticleList: React.FC<ArticleListProps> = ({
           </div>
         </div>
 
-        {/* Inline Filter & Sort Row */}
-        <div className="flex items-center gap-2">
-          <div className="relative flex-1">
+        {/* Search + Sort + Density Row */}
+        <div className="flex items-center gap-1.5">
+          <div className="relative flex-1 min-w-0">
             <Search
               className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2"
               style={{ color: 'var(--text-muted)' }}
             />
             <input
               type="text"
-              value={searchQuery}
-              onChange={(e) => onSearchChange(e.target.value)}
+              value={localInput}
+              onChange={(e) => setLocalInput(e.target.value)}
               placeholder="筛标题、摘要或标签…"
-              className="w-full pl-8 pr-3 py-1.5 rounded-lg text-xs border outline-none"
+              className="w-full pl-8 pr-7 py-1.5 rounded-lg text-xs border outline-none"
               style={{
                 backgroundColor: 'var(--surface)',
                 borderColor: 'var(--border)',
                 color: 'var(--text)',
               }}
             />
+            {localInput && (
+              <button
+                onClick={() => {
+                  setLocalInput('');
+                  onSearchChange('');
+                }}
+                title="清空搜索"
+                className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 rounded cursor-pointer"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                <X className="w-3 h-3" />
+              </button>
+            )}
           </div>
 
           <button
             onClick={() => onSortChange(sort === 'latest' ? 'score' : 'latest')}
             title="切换排序：最新时间 / AI 价值评分优先"
-            className="px-2.5 py-1.5 rounded-lg text-[11px] font-medium border flex items-center gap-1 cursor-pointer shrink-0"
+            className="px-2 py-1.5 rounded-lg text-[11px] font-medium border flex items-center gap-1 cursor-pointer shrink-0"
             style={{
               backgroundColor: sort === 'score' ? 'var(--accent-soft)' : 'var(--surface)',
               borderColor: sort === 'score' ? 'var(--accent)' : 'var(--border)',
@@ -153,6 +226,27 @@ export const ArticleList: React.FC<ArticleListProps> = ({
             </button>
           </div>
         </div>
+
+        {/* Instant Sub-Filter Pills */}
+        <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
+          {subFilters.map((sf) => {
+            const active = subFilter === sf.id;
+            return (
+              <button
+                key={sf.id}
+                onClick={() => onSubFilterChange(sf.id)}
+                className="px-2.5 py-0.5 rounded-full text-[11px] font-medium border whitespace-nowrap transition-colors cursor-pointer"
+                style={{
+                  backgroundColor: active ? 'var(--text)' : 'var(--surface)',
+                  color: active ? 'var(--surface)' : 'var(--text-muted)',
+                  borderColor: active ? 'var(--text)' : 'var(--border)',
+                }}
+              >
+                {sf.label}
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {/* Article Stream */}
@@ -171,9 +265,9 @@ export const ArticleList: React.FC<ArticleListProps> = ({
           ))
         ) : articles.length === 0 ? (
           <div className="py-16 px-6 text-center">
-            <p className="font-editorial text-base font-semibold mb-1.5">信息流已清零</p>
+            <p className="font-editorial text-base font-semibold mb-1.5">当前筛选下没有文章</p>
             <p className="text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-              当前视图下没有匹配的文章。你可以点击右上角刷新抓取，或从左侧添加订阅源与剪藏网页。
+              可以切换上方筛选标签、点击刷新抓取，或前往左侧「发现源广场」订阅更多权威信息源。
             </p>
           </div>
         ) : (
@@ -189,7 +283,7 @@ export const ArticleList: React.FC<ArticleListProps> = ({
                   onClick={() => onSelectArticle(article)}
                   className="group relative rounded-2xl border transition-all cursor-pointer"
                   style={{
-                    padding: density === 'compact' ? '10px 12px' : '13px 14px',
+                    padding: density === 'compact' ? '9px 11px' : '12px 13px',
                     backgroundColor: isSelected ? 'var(--surface)' : 'var(--bg-elevated)',
                     borderColor: isSelected ? 'var(--accent)' : 'var(--border)',
                     boxShadow: isSelected ? '0 8px 24px rgba(180, 83, 9, 0.10)' : 'none',
@@ -231,14 +325,41 @@ export const ArticleList: React.FC<ArticleListProps> = ({
                         <span
                           className="px-1.5 py-0.5 rounded-full text-[10px] font-bold"
                           style={{
-                            backgroundColor:
-                              tier === 'high' ? 'var(--accent-soft)' : 'var(--surface-muted)',
+                            backgroundColor: tier === 'high' ? 'var(--accent-soft)' : 'var(--surface-muted)',
                             color: tier === 'high' ? 'var(--accent)' : 'var(--text-secondary)',
                           }}
                         >
                           {article.ai_score.toFixed(1)}
                         </span>
                       )}
+
+                      {/* Hover Quick Actions */}
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onToggleRead(article);
+                        }}
+                        className="p-0.5 rounded opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
+                        style={{ color: article.is_read ? 'var(--teal)' : 'var(--text-muted)' }}
+                        title={article.is_read ? '标为未读' : '标为已读'}
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                      </button>
+
+                      {article.link && (
+                        <a
+                          href={article.link}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={(e) => e.stopPropagation()}
+                          className="p-0.5 rounded opacity-0 group-hover:opacity-100 transition-opacity"
+                          style={{ color: 'var(--text-muted)' }}
+                          title="新标签页打开原文"
+                        >
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      )}
+
                       <button
                         onClick={(e) => {
                           e.stopPropagation();
@@ -251,20 +372,17 @@ export const ArticleList: React.FC<ArticleListProps> = ({
                         }}
                         title={article.is_favorite ? '取消收藏' : '永久收藏'}
                       >
-                        <Star
-                          className="w-3.5 h-3.5"
-                          fill={article.is_favorite ? 'currentColor' : 'none'}
-                        />
+                        <Star className="w-3.5 h-3.5" fill={article.is_favorite ? 'currentColor' : 'none'} />
                       </button>
                     </div>
                   </div>
 
                   {/* Body + Optional Cover Thumbnail */}
-                  <div className="flex items-start gap-3">
+                  <div className="flex items-start gap-2.5">
                     <div className="flex-1 min-w-0">
                       <h3
                         className={`font-editorial leading-snug line-clamp-2 ${
-                          density === 'compact' ? 'text-[14px]' : 'text-[15.5px]'
+                          density === 'compact' ? 'text-[13.5px]' : 'text-[15px]'
                         } ${article.is_read ? 'font-medium' : 'font-bold'}`}
                       >
                         {article.title}
@@ -272,14 +390,11 @@ export const ArticleList: React.FC<ArticleListProps> = ({
 
                       {density === 'magazine' && snippet && (
                         <p
-                          className="mt-1.5 text-xs leading-relaxed line-clamp-2"
+                          className="mt-1 text-xs leading-relaxed line-clamp-2"
                           style={{ color: 'var(--text-secondary)' }}
                         >
                           {article.one_liner && (
-                            <span
-                              className="inline-block mr-1 font-semibold"
-                              style={{ color: 'var(--teal)' }}
-                            >
+                            <span className="inline-block mr-1 font-semibold" style={{ color: 'var(--teal)' }}>
                               TL;DR
                             </span>
                           )}
@@ -293,7 +408,7 @@ export const ArticleList: React.FC<ArticleListProps> = ({
                         src={article.cover_image}
                         alt=""
                         loading="lazy"
-                        className="w-16 h-16 rounded-xl object-cover shrink-0 border"
+                        className="w-15 h-15 rounded-xl object-cover shrink-0 border"
                         style={{ borderColor: 'var(--border)' }}
                         onError={(e) => {
                           (e.target as HTMLImageElement).style.display = 'none';
@@ -350,11 +465,11 @@ export const ArticleList: React.FC<ArticleListProps> = ({
 
       {/* Keyboard Triage Footer Hint */}
       <div
-        className="px-3.5 py-2 border-t text-[10.5px] flex items-center justify-between"
+        className="px-3 py-1.5 border-t text-[10px] flex items-center justify-between gap-2 truncate"
         style={{ borderColor: 'var(--border)', color: 'var(--text-muted)', backgroundColor: 'var(--bg-elevated)' }}
       >
-        <span>J/K 切换 · S 收藏 · M 已读</span>
-        <span>T 双语 · A 问AI · ⌘K 搜索</span>
+        <span className="truncate">J/K 切换 · S 收藏 · M 已读 · F 专注</span>
+        <span className="shrink-0">拖动边线可调栏宽</span>
       </div>
     </section>
   );

@@ -177,6 +177,7 @@ async def init_db():
         ai_settings,
         article,
         briefing,
+        directory_feed,
         keyword,
         rss_source,
         story_cluster,

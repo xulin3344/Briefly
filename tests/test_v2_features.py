@@ -282,3 +282,39 @@ class TestOPMLAuthHighlightsBriefingAndMCP:
         assert res.status_code == 200
         assert "Briefly v2.0" in res.text
         assert "/assets/" in res.text
+
+    def test_antibot_waf_challenge_detection(self):
+        from app.services.rss_service import is_antibot_or_challenge_page
+
+        volc_waf = "<html><body>火山引擎 正在进行安全检测... 为保障您的访问安全，系统正在检测当前网络环境，该过程通常需要几秒钟，请耐心等待</body></html>"
+        assert is_antibot_or_challenge_page(volc_waf, "火山引擎 正在进行安全检测", 200) is True
+
+        cf_waf = "<html><title>Just a moment...</title><div>Checking your browser before accessing</div></html>"
+        assert is_antibot_or_challenge_page(cf_waf, "Just a moment...", 503) is True
+
+        normal_article = "<article><h1>深度解析 AI Agent 架构</h1><p>" + ("这是一篇正常的高质量技术文章内容。" * 40) + "</p></article>"
+        assert is_antibot_or_challenge_page(normal_article, "这是一篇正常的高质量技术文章内容。" * 40, 200) is False
+
+    def test_rss_directory_search_recommend_and_packs(self, v2_client):
+        dir_res = v2_client.get("/api/v2/directory")
+        assert dir_res.status_code == 200
+        data = dir_res.json()
+        assert data["total_catalog"] >= 45
+        assert len(data["categories"]) >= 6
+
+        # Search Chinese & English feeds
+        zh_res = v2_client.get("/api/v2/directory?q=少数派&language=zh")
+        assert zh_res.status_code == 200
+        assert any("少数派" in f["name"] for f in zh_res.json()["feeds"])
+
+        # Natural-language smart recommender
+        rec_res = v2_client.get("/api/v2/directory/recommend?q=大模型与独立开发效率工具&limit=6")
+        assert rec_res.status_code == 200
+        recs = rec_res.json()["recommendations"]
+        assert len(recs) == 6
+        assert all(r.get("reason") for r in recs)
+
+        # Starter packs
+        packs_res = v2_client.get("/api/v2/directory/packs")
+        assert packs_res.status_code == 200
+        assert len(packs_res.json()["packs"]) >= 4

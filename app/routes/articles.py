@@ -382,22 +382,37 @@ async def get_article(article_id: int, db: AsyncSession = Depends(get_db)):
 
 @router.post("/{article_id}/extract-fulltext", response_model=ArticleResponse)
 async def extract_fulltext_for_article(article_id: int, db: AsyncSession = Depends(get_db)):
-    """Fetch and sanitize complete article body via Trafilatura for truncated RSS entries."""
+    """
+    Fetch and sanitize complete article body via Trafilatura for truncated RSS entries.
+    Never overwrites existing RSS content if the target site returns an anti-bot/WAF challenge
+    or shorter snippet than the RSS feed already provides.
+    """
     article = await db.get(Article, article_id)
     if not article:
         raise HTTPException(status_code=404, detail="文章不存在")
     if not article.link:
         raise HTTPException(status_code=400, detail="文章缺少原文链接")
 
+    existing_len = len((article.content or "").strip())
+
     try:
         extracted = await rss_service.extract_article_fulltext(article.link)
+    except rss_service.FulltextBlockedError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"全文提取失败: {exc}") from exc
 
+    extracted_text = (extracted.get("content") or "").strip()
+    if existing_len >= 400 and len(extracted_text) < int(existing_len * 0.65):
+        raise HTTPException(
+            status_code=422,
+            detail="原 RSS 已包含更完整的正文内容，已自动保留原正文避免降级覆盖。",
+        )
+
     if extracted.get("content_html"):
         article.content_html = extracted["content_html"]
-    if extracted.get("content"):
-        article.content = extracted["content"]
+    if extracted_text:
+        article.content = extracted_text
     if extracted.get("content_markdown"):
         article.content_markdown = extracted["content_markdown"]
     if extracted.get("cover_image") and not article.cover_image:

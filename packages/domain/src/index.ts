@@ -209,6 +209,59 @@ export interface MCPInfo {
   client_config_example: Record<string, unknown>;
 }
 
+export interface DirectoryFeedItem {
+  id: number;
+  name: string;
+  url: string;
+  resolved_url: string;
+  site_url?: string | null;
+  category: string;
+  description: string;
+  language: 'zh' | 'en' | string;
+  media_type: 'article' | 'podcast' | 'radar' | string;
+  tags: string[];
+  authority_score: number;
+  is_featured: boolean;
+  origin: string;
+  is_healthy: boolean;
+  is_subscribed: boolean;
+  reason?: string;
+  match_score?: number;
+}
+
+export interface DirectoryListResponse {
+  feeds: DirectoryFeedItem[];
+  total: number;
+  total_catalog: number;
+  categories: Array<{ name: string; count: number }>;
+}
+
+export interface StarterPack {
+  id: string;
+  name: string;
+  subtitle: string;
+  badge: string;
+  folder: string;
+  total_feeds: number;
+  subscribed_count: number;
+  feeds: Array<{ name: string; url: string; is_subscribed: boolean }>;
+}
+
+export interface FeedPreviewResult {
+  success: boolean;
+  message?: string;
+  title?: string;
+  description?: string;
+  entry_count?: number;
+  items: Array<{
+    title: string;
+    link: string;
+    snippet: string;
+    published_at?: string | null;
+    reading_time_minutes: number;
+  }>;
+}
+
 /** Pure relative time formatter compatible across Web, MiniApp, and React Native. */
 export function formatRelativeTime(iso?: string | null): string {
   if (!iso) return '刚刚';

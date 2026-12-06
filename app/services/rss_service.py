@@ -401,11 +401,52 @@ async def fetch_rss_feed(source: RSSSource) -> list[Dict[str, Any]]:
     return articles
 
 
+class FulltextBlockedError(RSSFetchError):
+    """Raised when a target site gates automated fetches behind an anti-bot/WAF security check."""
+
+
+_WAF_CHALLENGE_SIGNATURES = (
+    "正在进行安全检测",
+    "火山引擎",
+    "为保障您的访问安全",
+    "系统正在检测当前网络环境",
+    "verify you are human",
+    "checking your browser before accessing",
+    "cf-browser-verification",
+    "challenges.cloudflare.com",
+    "just a moment...",
+    "ddos protection by",
+    "access denied",
+    "人机验证",
+    "请完成安全验证",
+    "访问频率过高",
+    "滑动拼图",
+    "geetest",
+    "captcha-verify",
+)
+
+
+def is_antibot_or_challenge_page(raw_html: str, extracted_text: str, status_code: int = 200) -> bool:
+    """
+    Detect WAF / anti-bot security challenge interstitials so we NEVER overwrite clean RSS
+    content with a '正在进行安全检测' / CAPTCHA notice, and NEVER attempt to bypass gates.
+    """
+    if status_code in (403, 429, 503):
+        return True
+    sample = f"{(raw_html or '')[:8000]}\n{(extracted_text or '')[:2000]}".lower()
+    hit_count = sum(1 for sig in _WAF_CHALLENGE_SIGNATURES if sig in sample)
+    if hit_count >= 2:
+        return True
+    if hit_count == 1 and len((extracted_text or "").strip()) < 320:
+        return True
+    return False
+
+
 async def extract_article_fulltext(url: str) -> Dict[str, Any]:
     """
     Fetch and extract clean full article HTML, Markdown, plain text, and cover image
-    using Trafilatura + nh3 sanitization. Solves summary-only feeds and WeChat Mini Program
-    no-external-webview constraints.
+    using Trafilatura + nh3 sanitization.
+    Detects and respects site anti-bot/WAF gates without corrupting stored RSS content.
     """
     safe_url = validate_external_url(url)
 
@@ -417,12 +458,18 @@ async def extract_article_fulltext(url: str) -> Dict[str, Any]:
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                 "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
             ),
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
             "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
         },
     ) as client:
         response = await client.get(safe_url)
-        response.raise_for_status()
         raw_page = response.text
+        if response.status_code in (403, 429, 503) or is_antibot_or_challenge_page(raw_page, "", response.status_code):
+            raise FulltextBlockedError(
+                "该站点启用了安全检测或反爬验证（如火山引擎/Cloudflare 防护），无法自动提取站外全文。"
+                "已为您保留原 RSS 正文内容，建议点击右上角「打开原文」在浏览器中直接阅读。"
+            )
+        response.raise_for_status()
 
     def _run_trafilatura() -> Dict[str, Any]:
         extracted_html = trafilatura.extract(
@@ -455,6 +502,15 @@ async def extract_article_fulltext(url: str) -> Dict[str, Any]:
     parsed = await asyncio.to_thread(_run_trafilatura)
     clean_html = sanitize_html(parsed["html"], base_url=safe_url)
     plain_text = html_to_plain_text(clean_html)
+
+    if is_antibot_or_challenge_page(raw_page, plain_text, response.status_code):
+        raise FulltextBlockedError(
+            "目标站点返回了安全检测/访问验证页面，已自动拦截以保护原有文章内容。请点击「打开原文」在浏览器中阅读。"
+        )
+
+    if len(plain_text.strip()) < 40:
+        raise FulltextBlockedError("未能从目标网页提取到有效正文（可能需要登录、付费墙或动态渲染），已保留原 RSS 内容。")
+
     cover = sanitize_link_url(parsed.get("image")) or extract_first_image(clean_html, base_url=safe_url)
 
     return {

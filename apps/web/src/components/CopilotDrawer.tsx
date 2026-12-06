@@ -10,6 +10,7 @@ interface ChatMessage {
 }
 
 interface CopilotDrawerProps {
+  width: number;
   open: boolean;
   mode: 'article' | 'library';
   article: Article | null;
@@ -19,6 +20,7 @@ interface CopilotDrawerProps {
 }
 
 export const CopilotDrawer: React.FC<CopilotDrawerProps> = ({
+  width,
   open,
   mode,
   article,
@@ -118,8 +120,8 @@ export const CopilotDrawer: React.FC<CopilotDrawerProps> = ({
 
   return (
     <aside
-      className="w-[380px] shrink-0 h-full border-l flex flex-col"
-      style={{ backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border)' }}
+      className="shrink-0 h-full border-l flex flex-col overflow-hidden"
+      style={{ width: `${width}px`, backgroundColor: 'var(--bg-elevated)', borderColor: 'var(--border)' }}
     >
       {/* Header */}
       <div className="px-4 py-3 border-b flex items-center justify-between" style={{ borderColor: 'var(--border)' }}>

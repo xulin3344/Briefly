@@ -9,11 +9,15 @@ import type {
   Article,
   ArticleListResponse,
   DailyBriefing,
+  DirectoryFeedItem,
+  DirectoryListResponse,
   DiscoveredFeed,
+  FeedPreviewResult,
   Highlight,
   KeywordRule,
   MCPInfo,
   RSSSource,
+  StarterPack,
   Statistics,
   StoryCluster,
   WebhookConfig,
@@ -457,5 +461,66 @@ export class BrieflyClient {
 
   getMCPInfo(): Promise<MCPInfo> {
     return this.transport.request(this.url('/api/v2/mcp/info'), { headers: this.headers() });
+  }
+
+  // ============ RSS Directory & Smart Discovery ============
+
+  getDirectory(params: {
+    q?: string;
+    category?: string;
+    language?: string;
+    media_type?: string;
+    sort?: 'popular' | 'latest';
+    limit?: number;
+  } = {}): Promise<DirectoryListResponse> {
+    return this.transport.request(this.url('/api/v2/directory', params as Record<string, unknown>), {
+      headers: this.headers(),
+    });
+  }
+
+  getDirectoryPacks(): Promise<{ packs: StarterPack[] }> {
+    return this.transport.request(this.url('/api/v2/directory/packs'), { headers: this.headers() });
+  }
+
+  recommendDirectoryFeeds(q?: string, limit = 8): Promise<{ basis: string; recommendations: DirectoryFeedItem[] }> {
+    return this.transport.request(this.url('/api/v2/directory/recommend', { q, limit }), {
+      headers: this.headers(),
+    });
+  }
+
+  syncDirectoryRegistries(): Promise<{
+    success: boolean;
+    added: number;
+    total_catalog: number;
+    registries_ok: number;
+    registries_failed: number;
+    message: string;
+  }> {
+    return this.transport.request(this.url('/api/v2/directory/sync'), {
+      method: 'POST',
+      headers: this.headers(),
+    });
+  }
+
+  previewDirectoryFeed(url: string): Promise<FeedPreviewResult> {
+    return this.transport.request(this.url('/api/v2/directory/preview'), {
+      method: 'POST',
+      headers: this.headers(),
+      body: { url },
+    });
+  }
+
+  subscribeDirectoryFeed(feedId: number): Promise<{ success: boolean; already_subscribed: boolean; message: string; source: RSSSource }> {
+    return this.transport.request(this.url(`/api/v2/directory/${feedId}/subscribe`), {
+      method: 'POST',
+      headers: this.headers(),
+    });
+  }
+
+  subscribeStarterPack(packId: string): Promise<{ success: boolean; added: number; skipped: number; message: string }> {
+    return this.transport.request(this.url(`/api/v2/directory/packs/${packId}/subscribe`), {
+      method: 'POST',
+      headers: this.headers(),
+    });
   }
 }

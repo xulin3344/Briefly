@@ -3,6 +3,7 @@ from app.models.ai_settings import AISettings, AIUsageLog
 from app.models.article import Article
 from app.models.briefing import DailyBriefing, DeliveryLog
 from app.models.database import AsyncSessionLocal, Base, async_engine, get_db, init_db
+from app.models.directory_feed import DirectoryFeed
 from app.models.keyword import KeywordConfig
 from app.models.rss_source import RSSSource
 from app.models.story_cluster import StoryCluster
@@ -30,4 +31,5 @@ __all__ = [
     "WebhookConfig",
     "DailyBriefing",
     "DeliveryLog",
+    "DirectoryFeed",
 ]

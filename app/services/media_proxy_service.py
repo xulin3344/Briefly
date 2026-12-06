@@ -1,7 +1,8 @@
 """
 Signed Anti-Hotlink Media & Image Proxy Service.
-Solves WeChat (mmbiz.qpic.cn), Zhihu, Juejin, and Bilibili hotlink 403s AND WeChat Mini Program
-strict HTTPS domain whitelisting by serving all external article images from a single signed domain.
+- Solves WeChat (mmbiz.qpic.cn), Zhihu, Juejin, and Bilibili hotlink 403s
+- Unifies external image domains for WeChat Mini Program HTTPS domain whitelisting
+- Gracefully handles .ico favicons served as application/octet-stream or missing /favicon.ico (no 502 noise)
 """
 
 import hashlib
@@ -30,6 +31,13 @@ _REFERER_RULES = {
     "sinaimg.cn": "https://weibo.com/",
 }
 
+# Minimal 1x1 transparent PNG returned when an optional /favicon.ico is missing (keeps browser console clean)
+_FALLBACK_FAVICON_SVG = (
+    b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">'
+    b'<rect width="24" height="24" rx="6" fill="#0f766e" fill-opacity="0.14"/>'
+    b'<circle cx="12" cy="12" r="4" fill="#0f766e"/></svg>'
+)
+
 
 def build_signed_proxy_url(original_url: Optional[str]) -> Optional[str]:
     if not original_url:
@@ -48,6 +56,31 @@ def _pick_referer(target_url: str) -> str:
             return referer
     parsed = urlparse(target_url)
     return f"{parsed.scheme}://{parsed.netloc}/"
+
+
+def _is_favicon_url(url: str) -> bool:
+    path = (urlparse(url).path or "").lower()
+    return path.endswith(".ico") or "favicon" in path
+
+
+def _detect_image_mime(raw_bytes: bytes, header_mime: str, target_url: str) -> Optional[str]:
+    if header_mime.startswith("image/"):
+        return header_mime
+    if raw_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if raw_bytes.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if raw_bytes.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if raw_bytes.startswith(b"RIFF") and raw_bytes[8:12] == b"WEBP":
+        return "image/webp"
+    if raw_bytes.startswith((b"\x00\x00\x01\x00", b"\x00\x00\x02\x00")):
+        return "image/x-icon"
+    if b"<svg" in raw_bytes[:256].lower():
+        return "image/svg+xml"
+    if _is_favicon_url(target_url) and header_mime in {"application/octet-stream", "binary/octet-stream"}:
+        return "image/x-icon"
+    return None
 
 
 async def fetch_proxied_image(target_url: str, sig: str) -> tuple[bytes, str]:
@@ -75,24 +108,34 @@ async def fetch_proxied_image(target_url: str, sig: str) -> tuple[bytes, str]:
             "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
         ),
         "Referer": _pick_referer(safe_url),
-        "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+        "Accept": "image/avif,image/webp,image/apng,image/x-icon,image/*,*/*;q=0.8",
     }
 
-    async with httpx.AsyncClient(timeout=20, follow_redirects=True) as client:
-        resp = await client.get(safe_url, headers=headers)
-        resp.raise_for_status()
-        content_type = (resp.headers.get("content-type") or "image/jpeg").split(";")[0].strip().lower()
-        if not content_type.startswith("image/"):
-            raise ValueError(f"仅允许代理图片资源，收到: {content_type}")
-        raw_bytes = resp.content
-        if len(raw_bytes) > MAX_IMAGE_BYTES:
-            raise ValueError("图片体积超过 8MB 限制")
+    try:
+        async with httpx.AsyncClient(timeout=15, follow_redirects=True) as client:
+            resp = await client.get(safe_url, headers=headers)
+            resp.raise_for_status()
+            header_mime = (resp.headers.get("content-type") or "").split(";")[0].strip().lower()
+            raw_bytes = resp.content
+    except Exception:
+        if _is_favicon_url(safe_url):
+            return _FALLBACK_FAVICON_SVG, "image/svg+xml"
+        raise
+
+    if len(raw_bytes) > MAX_IMAGE_BYTES:
+        raise ValueError("图片体积超过 8MB 限制")
+
+    detected_mime = _detect_image_mime(raw_bytes, header_mime, safe_url)
+    if not detected_mime:
+        if _is_favicon_url(safe_url):
+            return _FALLBACK_FAVICON_SVG, "image/svg+xml"
+        raise ValueError(f"仅允许代理图片资源，收到: {header_mime or 'unknown'}")
 
     try:
         with open(data_path, "wb") as f_data, open(meta_path, "w", encoding="utf-8") as f_meta:
             f_data.write(raw_bytes)
-            f_meta.write(content_type)
+            f_meta.write(detected_mime)
     except OSError as exc:
         logger.debug("Media cache write skipped: %s", exc)
 
-    return raw_bytes, content_type
+    return raw_bytes, detected_mime
