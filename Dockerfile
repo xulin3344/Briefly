@@ -26,7 +26,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app/ ./app/
 COPY pyproject.toml .
-COPY --from=web-builder /web/apps/web/dist ./app/static/dist
+COPY --from=web-builder /web/app/static/dist ./app/static/dist
 
 # Non-root security hardening
 RUN useradd --create-home --shell /bin/bash briefly \
